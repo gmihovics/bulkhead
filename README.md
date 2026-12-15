@@ -323,3 +323,11 @@ fails it prints the guest's console.
 | `internal/image` | OCI image → ext4 disk |
 | `kernel/` | Guest kernel config and build script |
 | `templates/` | Ready-made sandbox images |
+
+## License
+
+Bulkhead is licensed under the [Apache License 2.0](LICENSE). You are
+welcome to fork it, continue the work, and build on it, including
+commercially. Forks and derivative works must keep the copyright and
+license notices, carry forward the [NOTICE](NOTICE) file, and mark files
+they have changed.

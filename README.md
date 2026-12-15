@@ -1,0 +1,325 @@
+# Bulkhead
+
+**MicroVM sandboxes for coding agents: their own kernel, no network card, and a host-side proxy that holds your API keys.**
+
+Bulkhead runs each coding agent in a lightweight VM with its own kernel and a
+private Docker engine, with your project mounted in. The VM has no network
+card: all traffic leaves through a proxy on the host that enforces a
+per-sandbox allowlist and adds API credentials to requests, so the agent can
+use your keys without ever seeing them. Sandboxes keep running across daemon
+restarts. It runs on Apple's Virtualization.framework on macOS and Cloud
+Hypervisor on Linux.
+
+```console
+$ cd ~/code/myapp
+$ bulkhead run claude --user agent
+creating sandbox claude-myapp
+granted credentials: anthropic
+                                    ← Claude Code starts inside the sandbox
+```
+
+> **Status: early.** The macOS backend passes the full end-to-end suite
+> (boot, isolation, egress policy, credential injection, Docker in the VM,
+> crash recovery). The Linux backend (Cloud Hypervisor on KVM) compiles but
+> has not yet booted a guest. The Claude Code template installs and launches;
+> a full session against the Anthropic API has not been part of testing yet.
+> See [Known limitations](#known-limitations).
+
+## Why
+
+Coding agents work best when they can run anything: install packages, start
+containers, use `sudo`. The usual compromise is a container sharing your
+kernel, with network rules a process inside can work around, and API keys
+sitting in its environment. Bulkhead takes a different approach:
+
+- **A VM boundary, not a namespace.** Each sandbox has its own Linux kernel.
+  Root inside the sandbox is root in the sandbox, nowhere else.
+- **One way out.** The guest has only a loopback interface. Its only path to
+  the network is a proxy on the host, reached over vsock, so there is no
+  route around the policy. DNS is resolved on the host too.
+- **Secrets stay on the host.** For hosts you grant a credential for, the
+  proxy adds the real header to each request. Inside the sandbox the agent
+  only ever sees a placeholder.
+- **A real development box.** A private Docker engine, `sudo`, your repo
+  mounted at the same path as on the host, and a disk that persists across
+  restarts.
+
+## How it works
+
+```
+ host                                               guest VM (own kernel)
+┌───────────────────────────────────────────┐      ┌──────────────────────────────┐
+│ bulkhead CLI ──▶ bulkhead daemon           │      │ bulkhead-agent (PID 1)       │
+│      │                │ control             │      │  ├─ exec sessions            │
+│      │ exec   ┌───────▼─────────────────┐   │vsock │  ├─ proxy bridge :3128       │
+│      └───────▶│ supervisor (per sandbox) │◀──┼─────▶│  ├─ dockerd                  │
+│               │  VM · egress proxy       │   │      │  └─ your agent               │
+│               │  boot config · CA        │   │      │ /dev/vda   persistent disk   │
+│               └──────────────────────────┘   │      │ /your/repo virtio-fs mount   │
+│                     │ allowlisted HTTPS      │      │ no NIC · no resolver         │
+└─────────────────────┼─────────────────────────┘      └──────────────────────────────┘
+                      ▼ internet
+```
+
+- **Supervisor per sandbox.** Each running sandbox is owned by its own
+  detached process holding the VM, the egress proxy and the agent link. The
+  daemon is a thin control plane: kill or upgrade it, and sandboxes,
+  attached sessions and policy enforcement carry on.
+- **Agent from the host, every boot.** The in-guest agent is not baked into
+  images; the host passes it in an initramfs on each start, so images are
+  plain OCI images and guests always run the current agent.
+- **Images are ordinary container images,** flattened into an ext4 disk.
+  Each sandbox gets a copy-on-write clone.
+
+Design details, the threat model and its known gaps are in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Requirements
+
+| | macOS | Linux |
+| --- | --- | --- |
+| Hardware | Apple silicon | x86_64 or arm64 with `/dev/kvm` |
+| Hypervisor | built in (Virtualization.framework) | [`cloud-hypervisor`](https://www.cloudhypervisor.org/) and `virtiofsd` on `PATH` |
+| Build | Go 1.26+, Xcode command line tools | Go 1.26+ |
+| Images | Docker (also used to write the ext4 disk) | `e2fsprogs` ≥ 1.47.1 with libarchive, or Docker |
+| Kernel build | Docker | Docker |
+
+## Quick start
+
+**1. Build.**
+
+```sh
+make            # bin/bulkhead, plus bin/bulkhead-agent-linux-{amd64,arm64}
+```
+
+On macOS the binary is ad-hoc signed with the virtualization entitlement.
+The commands below assume `bin/` is on your `PATH`.
+
+**2. Build the guest kernel** (Linux 6.12 LTS, about 10 minutes, once):
+
+```sh
+kernel/build.sh     # installs to ~/.bulkhead/kernel/vmlinux
+```
+
+**3. Build an image.** The Claude Code template includes Node, Docker, git
+and an `agent` user:
+
+```sh
+docker build -t bulkhead/claude templates/claude
+bulkhead image build claude docker://bulkhead/claude
+```
+
+Any OCI image works: `bulkhead image build deb debian:bookworm-slim`.
+
+**4. Configure** `~/.bulkhead/config.json`:
+
+```json
+{
+  "defaultAllow": [
+    "statsig.anthropic.com", "sentry.io",
+    "registry.npmjs.org", "github.com", "*.githubusercontent.com",
+    "registry-1.docker.io", "auth.docker.io", "production.cloudfront.docker.com",
+    "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com"
+  ],
+  "credentials": [
+    {
+      "name": "anthropic",
+      "host": "api.anthropic.com",
+      "header": "x-api-key",
+      "valueEnv": "ANTHROPIC_API_KEY",
+      "guestEnv": { "ANTHROPIC_API_KEY": "sk-ant-proxy-managed" }
+    }
+  ]
+}
+```
+
+**5. Start the daemon** with your real key in *its* environment:
+
+```sh
+ANTHROPIC_API_KEY=sk-ant-... bulkhead daemon
+```
+
+**6. Run an agent** in your project:
+
+```sh
+cd ~/code/myapp
+bulkhead run claude --user agent
+```
+
+`run` creates a sandbox named `claude-myapp` with the current directory
+mounted, grants the credentials the image declares, boots it and starts the
+image's command. Run it again in the same directory to reattach.
+
+## Usage
+
+### Sandboxes
+
+```sh
+bulkhead create box --image claude -w ~/code/myapp --user agent --cpus 4 --memory 8192
+bulkhead start box
+bulkhead exec box                      # login shell
+bulkhead exec box -- make test         # one command; its exit code is returned
+bulkhead exec box -e DEBUG=1 --workdir /tmp --exec-user root -- id
+bulkhead ls
+bulkhead stop box                      # clean guest shutdown; the disk persists
+bulkhead rm box                        # deletes the sandbox and its disk (-f if running)
+```
+
+Workspaces are mounted at the same absolute path inside the sandbox, so
+paths in tool output match your host. Each sandbox has its own Docker engine
+(`--no-docker` to skip it); containers it runs are subject to the same
+egress policy.
+
+### Egress policy
+
+Sandboxes can only reach allowlisted hosts: `defaultAllow` from the config,
+plus `--allow` at creation. When something is blocked, the agent is told the
+exact command to allow it, and you can review and change the policy while
+the sandbox runs:
+
+```console
+$ bulkhead policy denied box
+HOST            DENIED  LAST
+pypi.org        2       2026-12-15 13:34:35
+api.github.com  1       2026-12-15 13:08:48
+
+To allow them:
+  bulkhead policy allow box pypi.org api.github.com
+
+$ bulkhead policy allow box pypi.org          # applies immediately
+```
+
+```sh
+bulkhead policy show box
+bulkhead policy revoke box pypi.org           # also cuts open connections to it
+bulkhead policy set box --allow-all           # any public host
+bulkhead policy log box -f --denied           # live decision log
+```
+
+Entries are hostnames (`api.example.com`), `*.example.com` for subdomains,
+or IP addresses; URLs and ports are rejected. Changes persist across
+restarts. Even for allowed hosts, connections to loopback, private, link-local
+and cloud metadata addresses (`169.254.169.254`) are refused unless
+`--allow-private`.
+
+### Credentials
+
+Credentials are defined in `config.json`; `valueEnv` names a variable in the
+**daemon's** environment. Sandboxes get **no credentials unless granted**:
+
+```sh
+bulkhead credential ls                       # configured, and whether the daemon has each secret
+bulkhead create box --image claude --credential anthropic
+bulkhead credential grant box github         # live; also allows api.github.com if needed
+bulkhead credential revoke box github        # live; stops injection, the host stays allowed
+bulkhead credential ls box
+```
+
+`bulkhead run IMAGE` grants what the image declares in a label, like the
+Claude template's `LABEL dev.bulkhead.credentials="anthropic"`.
+
+| Field | Meaning |
+| --- | --- |
+| `name` | What sandboxes are granted by |
+| `host` | Exact host to inject into (wildcards are refused for secrets) |
+| `header` | Header to set, replacing any value the guest sent |
+| `valueEnv` | Daemon environment variable holding the secret |
+| `format` | Optional, e.g. `"Bearer %s"` |
+| `guestEnv` | Placeholder variables set in the sandbox so tools think a key exists |
+
+**How HTTPS is handled.** Traffic to hosts without a granted credential is
+tunnelled end to end: the proxy sees only the hostname, and the guest sees the
+real certificate. For a host with one, the proxy terminates TLS using a
+certificate from a host-held CA (trusted inside sandboxes; the key never
+leaves the host), sets the header, and opens a fresh, verified TLS
+connection upstream. Credentials are never added to plain HTTP.
+
+### Behind a TLS-inspecting gateway
+
+If your network re-signs TLS (Netskope, Zscaler, …), sandboxes will reject
+those certificates. Export the gateway's CA certificates and list them; every
+sandbox trusts them from its next boot:
+
+```sh
+mkdir -p ~/.bulkhead/trusted-cas
+security find-certificate -a -c <vendor-name> -p /Library/Keychains/System.keychain \
+  > ~/.bulkhead/trusted-cas/gateway.pem      # macOS; on Linux, copy the PEM
+```
+
+```json
+{ "guestTrustedCAs": ["trusted-cas/gateway.pem"] }
+```
+
+Only CA certificates are accepted. A missing or invalid file fails
+`bulkhead start` rather than booting a sandbox with a partial trust store.
+
+### Daemon restarts
+
+The daemon can be stopped, restarted or upgraded at any time. Running
+sandboxes, their policy enforcement and attached `run`/`exec` sessions are
+unaffected; `exec` connects to the sandbox's supervisor directly and works
+even with no daemon running. `bulkhead stop` is what stops a sandbox.
+
+### Files
+
+State lives in `~/.bulkhead` (`/var/lib/bulkhead` for a root daemon on
+Linux; override with `BULKHEAD_HOME`):
+
+| Path | Contents |
+| --- | --- |
+| `config.json` | Credentials, default allowlist, trusted CAs |
+| `kernel/vmlinux` | Guest kernel |
+| `images/<name>/` | Image disk and metadata |
+| `sandboxes/<name>/rootfs.ext4` | The sandbox's persistent disk |
+| `sandboxes/<name>/console.log` | Guest kernel and agent output |
+| `sandboxes/<name>/proxy.log` | Every egress decision, as JSON lines |
+| `sandboxes/<name>/supervisor.log` | Supervisor output |
+| `ca/` | The egress proxy CA (keep `ca-key.pem` private) |
+
+## Known limitations
+
+- **Linux is unvalidated.** The Cloud Hypervisor backend has not booted a
+  guest yet; macOS is the tested platform.
+- **Secrets are read when a sandbox starts.** A sandbox keeps the secrets
+  the daemon had at that moment; restart the sandbox after changing one.
+- **Egress checks the CONNECT hostname.** For allowed hosts behind shared
+  CDNs, a guest could reach another site on the same CDN (domain fronting).
+  Checking TLS SNI is planned.
+- **Guests trust the proxy CA for every name.** Keep `~/.bulkhead/ca`
+  private; restricting the CA to credential hosts is planned.
+- **No resource quotas yet** beyond CPU and memory. Disk size is set per
+  image at build time (`bulkhead image build --size`, default 16 GiB, sparse)
+  and cannot be grown per sandbox.
+- **Local only.** The daemon's API is a user-only unix socket; there is no
+  remote control plane.
+
+The full roadmap is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#known-limitations-and-next-steps).
+
+## Development
+
+```sh
+make test     # unit tests (race detector)
+make vet      # vet for the host, for Linux, and the e2e suite
+make e2e      # boots real sandboxes; ~45 s once the test image is cached
+```
+
+`make e2e` drives the real CLI, daemon and supervisors: boot, exec streams
+and exit codes, terminals, workspace sharing, the absence of any network
+device, allow/deny/metadata egress, live policy and credential changes
+(including cutting open connections), Docker inside the VM, stop/start
+persistence, and daemon and supervisor crashes. It uses its own state in
+`~/.bulkhead-e2e` and reuses the kernel and `guestTrustedCAs` from
+`~/.bulkhead`; see `test/e2e/harness_test.go` for overrides. When a test
+fails it prints the guest's console.
+
+| Path | Role |
+| --- | --- |
+| `cmd/bulkhead` | CLI, daemon and supervisor entry points |
+| `cmd/bulkhead-agent` | In-guest init and agent (static Linux binary) |
+| `internal/daemon` | Control plane and HTTP API |
+| `internal/supervisor` | Per-sandbox process: VM, proxy, exec |
+| `internal/proxy` | Egress proxy, policy, credential injection, CA |
+| `internal/vmm` | Hypervisor backends: `vz` (macOS), `cloudhv` (Linux) |
+| `internal/image` | OCI image → ext4 disk |
+| `kernel/` | Guest kernel config and build script |
+| `templates/` | Ready-made sandbox images |

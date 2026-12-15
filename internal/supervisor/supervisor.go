@@ -1,0 +1,272 @@
+// Package supervisor runs one sandbox in its own process.
+//
+// The supervisor owns everything that lives as long as the VM: the VMM (the
+// VM itself on macOS, the cloud-hypervisor child on Linux), the egress
+// proxy, the boot-config server and the vsock link to the guest agent. It
+// runs detached from the daemon, so the daemon can crash, restart or be
+// upgraded while sandboxes, and the exec sessions attached to them, keep
+// running; a restarted daemon rediscovers them through their control sockets.
+//
+// Control API (HTTP on the sandbox's supervisor socket):
+//
+//	GET  /status   state and pid
+//	POST /stop     power the guest off and exit
+//	POST /reload   re-read sandbox.json and config.json into the live proxy
+//	POST /exec     upgrade to an exec session (the CLI connects here directly)
+package supervisor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"sync"
+	"syscall"
+	"time"
+
+	"bulkhead/internal/api"
+	"bulkhead/internal/netutil"
+	"bulkhead/internal/proxy"
+	"bulkhead/internal/store"
+	"bulkhead/internal/vmm"
+)
+
+// ErrAlreadyRunning means another supervisor holds the sandbox's lock.
+var ErrAlreadyRunning = errors.New("sandbox already has a supervisor")
+
+const (
+	StateStarting = "starting"
+	StateRunning  = "running"
+	StateStopping = "stopping"
+)
+
+type Status struct {
+	State     string    `json:"state"`
+	PID       int       `json:"pid"`
+	StartedAt time.Time `json:"startedAt"`
+}
+
+type Options struct {
+	Store     *store.Store
+	Name      string
+	AgentPath string
+	Log       *slog.Logger
+	// Ready, if set, receives one JSON line once boot succeeds or fails.
+	Ready io.WriteCloser
+}
+
+type supervisor struct {
+	o         Options
+	log       *slog.Logger
+	startedAt time.Time
+
+	// ctx scopes the per-sandbox services (proxy, config server).
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu       sync.Mutex
+	vm       vmm.VM       // set once the guest agent answers
+	proxy    *proxy.Proxy // set once the proxy exists, before vm
+	stopping bool
+
+	stopOnce sync.Once
+	stopErr  error
+}
+
+// Run boots the sandbox and serves its control socket until the VM exits.
+// Cancelling ctx (SIGTERM) shuts the guest down gracefully.
+func Run(ctx context.Context, o Options) error {
+	err := run(ctx, o)
+	if err != nil && o.Ready != nil {
+		report(o.Ready, err)
+	}
+	return err
+}
+
+func run(ctx context.Context, o Options) error {
+	lock, err := acquireLock(o.Store.SupervisorLock(o.Name), 5*time.Second)
+	if err != nil {
+		return err
+	}
+	defer lock.Close() // releases the lock last, after the socket is gone
+
+	sockPath := o.Store.SupervisorSocket(o.Name)
+	os.Remove(sockPath) // left by a supervisor that crashed; we hold the lock
+	l, err := net.Listen("unix", sockPath)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(sockPath)
+	if err := os.Chmod(sockPath, 0o600); err != nil {
+		l.Close()
+		return err
+	}
+
+	s := &supervisor{o: o, log: o.Log, startedAt: time.Now().UTC()}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	defer s.cancel()
+
+	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
+	go srv.Serve(l)
+	defer func() {
+		// Let an in-flight /stop finish its response before the socket goes.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.Shutdown(shutdownCtx)
+	}()
+
+	if err := s.boot(ctx); err != nil {
+		return err
+	}
+	if o.Ready != nil {
+		report(o.Ready, nil)
+	}
+	s.log.Info("running", "pid", os.Getpid())
+
+	select {
+	case <-s.vm.Done():
+	case <-ctx.Done():
+		s.log.Info("signal received; shutting down guest")
+		if err := s.stop(context.Background()); err != nil {
+			s.log.Error("shutdown", "err", err)
+		}
+	}
+	<-s.vm.Done()
+	if err := s.vm.Err(); err != nil {
+		s.log.Error("VM exited", "err", err)
+	} else {
+		s.log.Info("VM stopped")
+	}
+	return nil
+}
+
+func report(w io.WriteCloser, err error) {
+	msg := map[string]string{}
+	if err != nil {
+		msg["error"] = err.Error()
+	}
+	json.NewEncoder(w).Encode(msg)
+	w.Close()
+}
+
+// acquireLock takes an exclusive lock on path, waiting briefly for a
+// supervisor that is still exiting. The kernel releases it if we crash.
+func acquireLock(path string, wait time.Duration) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+			f.Close()
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				return nil, ErrAlreadyRunning
+			}
+			return nil, err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func (s *supervisor) status() Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := Status{State: StateStarting, PID: os.Getpid(), StartedAt: s.startedAt}
+	switch {
+	case s.stopping:
+		st.State = StateStopping
+	case s.vm != nil:
+		st.State = StateRunning
+	}
+	return st
+}
+
+func (s *supervisor) runningVM() (vmm.VM, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.vm == nil || s.stopping {
+		return nil, errors.New("sandbox is not running")
+	}
+	return s.vm, nil
+}
+
+// stop powers the guest off once; concurrent callers share the result.
+func (s *supervisor) stop(ctx context.Context) error {
+	vm, err := s.runningVM()
+	if err != nil {
+		return err
+	}
+	s.stopOnce.Do(func() {
+		s.mu.Lock()
+		s.stopping = true
+		s.mu.Unlock()
+		s.stopErr = s.shutdown(ctx, vm)
+	})
+	return s.stopErr
+}
+
+func (s *supervisor) reload() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.proxy == nil {
+		return nil // boot re-reads the store when it attaches the proxy
+	}
+	return syncProxy(s.o.Store, s.o.Name, s.proxy)
+}
+
+func (s *supervisor) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.status())
+	})
+	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
+		if s.status().State == StateStarting {
+			writeError(w, http.StatusConflict, errors.New("sandbox is still starting"))
+			return
+		}
+		if err := s.stop(r.Context()); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /reload", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.reload(); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /exec", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := s.runningVM(); err != nil {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
+		client, err := netutil.AcceptUpgrade(w, api.ExecUpgrade)
+		if err != nil {
+			s.log.Error("exec upgrade", "err", err)
+			return
+		}
+		s.exec(client, r.URL.Query().Get("command") == api.ExecUseImageCommand)
+	})
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, api.Error{Error: err.Error()})
+}

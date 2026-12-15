@@ -1,0 +1,157 @@
+# Architecture
+
+```
+ host                                                     guest (microVM, own kernel)
+┌──────────────────────────────────────────────┐        ┌────────────────────────────────────┐
+│ bulkhead CLI ──unix socket/HTTP──▶ bulkhead daemon     │        │ bulkhead-agent (PID 1: mounts, reaper)  │
+│                                  │ control   │        │   └─ bulkhead-agent serve               │
+│        ┌─ bulkhead supervise NAME ────▼──────┐    │ vsock  │       ├─ :1024 exec/ping/shutdown  │
+│        │ (one detached process per VM)  │    │◀──────▶│       ├─ 0.0.0.0:3128 proxy bridge │
+│        │  VMM (CH child / vz in-proc)   │    │        │       ├─ dockerd (private engine)  │
+│        │  egress proxy  ◀── vsock:1080  │    │        │       └─ agent processes           │
+│        │  boot config   ◀── vsock:1081  │    │        │ /dev/vda  ext4 rootfs (per sandbox)│
+│        │  virtiofs share ───────────────┼────┼───────▶│ /<workspace path> (virtio-fs)      │
+│        └────────────────────────────────┘    │        │ no NIC, no resolver                │
+└──────────────────────────────────────────────┘        └────────────────────────────────────┘
+```
+
+## Process model
+
+The daemon is a stateless control plane. Each running sandbox has its own
+**supervisor** (`bulkhead supervise NAME`, spawned detached in its own session)
+that owns the VMM, the egress proxy, the boot-config server and the vsock
+link to the agent. The daemon finds running sandboxes by asking each
+supervisor over `$BULKHEAD_HOME/run/<hash>.sock` (hashed because macOS limits
+socket paths to 104 bytes), so:
+
+- **The daemon can crash, restart or be upgraded with sandboxes running.**
+  Guests, attached exec sessions and egress enforcement carry on; a new
+  daemon adopts them.
+- **One supervisor per sandbox** is guaranteed by an exclusive `flock` on
+  `sandboxes/<name>/supervisor.lock`, released by the kernel if the
+  supervisor dies, so a crashed sandbox can always be started again.
+- **The VM's life is the supervisor's.** vz VMs live in its process; the
+  cloud-hypervisor child has `Pdeathsig`. SIGTERM powers the guest off cleanly.
+- **Config changes go through files.** The daemon saves `sandbox.json` and
+  asks the supervisor to `reload`; files stay the single source of truth.
+
+Supervisor control API: `GET /status`, `POST /stop`, `POST /reload`, and
+`POST /exec` (upgrade to an exec session). **The local CLI execs by
+connecting to the supervisor socket directly**, so attached sessions, like
+`bulkhead run claude`, survive daemon restarts and `bulkhead exec` works with no daemon
+running. The supervisor completes the spec (default user, credential
+placeholders, image command). The daemon's `/v1/sandboxes/{name}/exec` only
+relays bytes, for API clients that cannot reach the socket. Every hop
+propagates half-close (`netutil.Splice`), which keeps exit codes from being
+lost.
+
+## Isolation model
+
+- **Kernel boundary.** Each sandbox is a VM with its own kernel. A guest root
+  escalation stays inside the VM.
+- **No network device.** The guest has only loopback. Its sole egress path is
+  the agent's TCP bridge → vsock → the host proxy. Nothing can bypass the
+  proxy by ignoring `HTTP_PROXY`; there is simply no route.
+- **Egress policy on the host.** The proxy enforces a per-sandbox hostname
+  allowlist and then re-checks the *resolved* IP at dial time, refusing
+  loopback, RFC 1918, link-local (169.254.169.254 metadata), CGNAT and other
+  special ranges unless `--allow-private`. DNS is resolved only on the host.
+- **Credentials stay on the host, and are granted per sandbox.** Sandboxes
+  receive no credentials unless granted by name. For a granted credential's
+  host, the proxy terminates TLS with a host-held CA (cert trusted in the
+  guest, key never leaves the host) and sets the header from the daemon's
+  environment, looked up per request so revocation is immediate. The guest
+  sees only a placeholder value. All other TLS is tunnelled untouched.
+
+### Known gaps in the egress model
+
+- **Domain fronting.** Tunnelled TLS is checked against the CONNECT host
+  only. For allowed hosts behind shared CDNs, a guest could request another
+  site on the same CDN via SNI or the inner Host header. Mitigation: parse
+  the ClientHello and require SNI to match the CONNECT host (the inner Host
+  header stays opaque without interception).
+- **CA scope.** Guests trust the proxy CA for every name. Name constraints
+  limiting it to credential hosts (a per-sandbox CA, since grants change at
+  runtime) would contain a key compromise; worth doing before multi-tenant use.
+- **Workspace is the only shared filesystem.** One host directory, mounted at
+  the same absolute path so tool output paths match the host.
+
+## Components
+
+| Path | Role |
+| --- | --- |
+| `cmd/bulkhead` | CLI and `bulkhead daemon` |
+| `cmd/bulkhead-agent` | Static Linux guest init + agent |
+| `internal/daemon` | Control plane: create/remove, policy and credential edits, exec brokering, HTTP API |
+| `internal/supervisor` | Per-sandbox process: VM, egress proxy, boot config, control socket |
+| `internal/creds` | Credential grants → proxy headers and guest placeholders |
+| `internal/vmm` | Backend interface: block root, virtio-fs, vsock |
+| `internal/vmm/cloudhv` | Linux/KVM via Cloud Hypervisor + virtiofsd |
+| `internal/vmm/vz` | macOS via Virtualization.framework |
+| `internal/proxy` | Egress proxy, policy, MITM CA |
+| `internal/image` | OCI → ext4 (`mkfs.ext4 -d tarball`, no root needed) |
+| `internal/proto` | Wire protocol: length-prefixed JSON + typed frames |
+| `internal/store` | On-disk state under `$BULKHEAD_HOME` |
+
+### Why Cloud Hypervisor rather than Firecracker on Linux
+
+Firecracker has no virtio-fs, so the workspace would need a sync layer or a
+network filesystem through the guest. Cloud Hypervisor gives virtio-fs, vsock
+(same hybrid-vsock model as Firecracker) and fast boot, and stays a small
+rust-vmm VMM. Firecracker remains a reasonable future backend for
+workspace-less sandboxes because it snapshots well.
+
+### Exec protocol
+
+`POST /v1/sandboxes/{name}/exec` with `Upgrade: bulkhead-exec`. After `101`, the
+client sends a length-prefixed `ExecSpec`, then both sides exchange frames
+`[type u8][len u32][payload]`: stdin, stdout, stderr, resize, close-stdin,
+exit, error. The daemon forwards the spec to the guest and splices bytes; it
+does not parse frames. If the client disconnects, the agent kills the
+process group.
+
+### Guest boot sequence
+
+0. The daemon packs its current `bulkhead-agent` into an initramfs (cached by
+   hash) and boots the kernel with it. Images never contain the agent, so a
+   rebuilt agent reaches every sandbox on its next start, with no image
+   rebuild and no daemon restart.
+1. Stage 0, `/init` in the initramfs: mounts `/dev/vda`, copies itself to a
+   tmpfs at `/run/bulkhead/agent` inside it, moves `/dev`, switches root and
+   re-execs as `bulkhead-agent init`, still PID 1. A failure here powers the VM
+   off, and the reason is in `console.log`.
+2. `init`: mounts proc/sys/devpts/cgroup2 (skipping what stage 0 carried
+   over), brings up `lo`, spawns `bulkhead-agent serve`, reaps orphans forever.
+3. `serve` dials host vsock 1081 for `GuestConfig` (hostname, env, CA, workspace).
+4. Mounts the virtio-fs workspace, installs the CA, writes `/etc/profile.d/bulkhead.sh`.
+5. Starts the proxy bridge and `dockerd` (proxy env for pulls; docker CLI
+   config points containers at `172.17.0.1:3128`).
+6. Listens on vsock 1024. The daemon's first successful ping marks it running.
+
+## Known limitations and next steps
+
+Roughly in priority order for running this on cloud hosts:
+
+1. **Secrets are snapshotted at start.** A supervisor inherits the daemon's
+   environment when it starts, so changing a secret in the daemon's
+   environment reaches a sandbox only after `bulkhead stop`/`bulkhead start`.
+2. **Linux backend unvalidated.** The vz backend runs the full e2e suite on
+   macOS; Cloud Hypervisor has only been compiled. Validate on a KVM host.
+   Watch `Pdeathsig`, which Linux ties to the spawning thread rather than
+   the process.
+3. **Jailer.** Run the VMM and virtiofsd under a dedicated uid, in their own
+   mount/pid namespaces with seccomp, as Firecracker's jailer does.
+4. **Resource limits.** Disk quotas (resize per sandbox), cgroup limits for VMM
+   processes, CPU pinning.
+5. **Snapshots / fast start.** Cloud Hypervisor snapshot/restore of a booted
+   template to bring start time from ~1s to ~100ms; Docker data on a separate
+   persistent disk so the rootfs can reset.
+6. **Policy UX.** Live `bulkhead policy` edits, revocation and denial review are
+   done. Remaining: interactive approve-on-deny prompts, and cutting
+   in-flight plain-HTTP responses on revoke (only CONNECT streams are cut).
+7. **Secrets.** Per-sandbox grants are done. Remaining: pull secrets from a
+   secret manager instead of the daemon environment, and the SNI check and
+   name-constrained CA above.
+8. **Remote control plane.** TLS + authn on the API so the CLI can drive a
+   fleet of hosts; scheduling sandboxes across them.
+9. **Port forwarding** for dev servers (host listener → vsock → guest port).

@@ -1,0 +1,40 @@
+# Build output
+/bin/
+/dist/
+*.test
+*.out
+*.prof
+coverage.*
+cover.html
+
+# Guest kernel build artifacts (kernel/build.sh writes vmlinux/Image here).
+# Don't add a bare "Image" pattern: on case-insensitive filesystems it would
+# also ignore internal/image/.
+/kernel/out/
+
+# Generated VM disks and boot archives, should one ever land in the tree
+*.ext4
+*.cpio
+*.img
+
+# Runtime state belongs in ~/.bulkhead; guard against a BULKHEAD_HOME
+# pointed inside the repo
+/.bulkhead/
+/.bulkhead-e2e/
+
+# Secrets and key material: never commit
+*.pem
+*.key
+.env
+.env.*
+
+# Local Go workspace
+go.work
+go.work.sum
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~

@@ -13,10 +13,10 @@ import (
 	"net/url"
 	"syscall"
 
-	"bulkhead/internal/api"
-	"bulkhead/internal/netutil"
-	"bulkhead/internal/proto"
-	"bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/netutil"
+	"github.com/gmihovics/bulkhead/internal/proto"
+	"github.com/gmihovics/bulkhead/internal/proxy"
 )
 
 var ErrDaemonDown = errors.New("bulkhead daemon is not running (start it with `bulkhead daemon`)")

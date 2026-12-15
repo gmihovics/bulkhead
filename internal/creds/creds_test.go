@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/store"
 )
 
 var testCfg = store.Config{Credentials: []store.CredentialRule{

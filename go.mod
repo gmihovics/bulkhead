@@ -1,4 +1,4 @@
-module bulkhead
+module github.com/gmihovics/bulkhead
 
 go 1.26.0
 

@@ -11,9 +11,9 @@ import (
 	"os"
 	"strings"
 
-	"bulkhead/internal/api"
-	"bulkhead/internal/netutil"
-	"bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/netutil"
+	"github.com/gmihovics/bulkhead/internal/store"
 )
 
 // Serve runs the control API on a unix socket that only the owner can use.

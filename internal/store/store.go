@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/proxy"
 )
 
 var ErrNotFound = errors.New("not found")

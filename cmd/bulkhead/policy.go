@@ -11,9 +11,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"bulkhead/internal/api"
-	"bulkhead/internal/egresslog"
-	"bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/egresslog"
+	"github.com/gmihovics/bulkhead/internal/proxy"
 )
 
 func policyCmd() *cobra.Command {

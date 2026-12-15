@@ -3,8 +3,8 @@
 package api
 
 import (
-	"bulkhead/internal/proxy"
-	"bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/store"
 )
 
 // ExecUpgrade is the HTTP Upgrade token for exec streams. After the 101

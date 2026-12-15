@@ -10,12 +10,12 @@ import (
 	"path/filepath"
 	"time"
 
-	"bulkhead/internal/creds"
-	"bulkhead/internal/initramfs"
-	"bulkhead/internal/proto"
-	"bulkhead/internal/proxy"
-	"bulkhead/internal/store"
-	"bulkhead/internal/vmm"
+	"github.com/gmihovics/bulkhead/internal/creds"
+	"github.com/gmihovics/bulkhead/internal/initramfs"
+	"github.com/gmihovics/bulkhead/internal/proto"
+	"github.com/gmihovics/bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/vmm"
 )
 
 const (

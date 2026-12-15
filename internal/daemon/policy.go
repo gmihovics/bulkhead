@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
-	"bulkhead/internal/api"
-	"bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/proxy"
 )
 
 // ErrInvalid marks a request the caller must fix.

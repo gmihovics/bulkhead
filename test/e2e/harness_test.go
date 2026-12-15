@@ -33,9 +33,9 @@ import (
 	"testing"
 	"time"
 
-	"bulkhead/internal/client"
-	"bulkhead/internal/image"
-	"bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/client"
+	"github.com/gmihovics/bulkhead/internal/image"
+	"github.com/gmihovics/bulkhead/internal/store"
 )
 
 // testSecret is injected by the host proxy; it must never appear in a guest.

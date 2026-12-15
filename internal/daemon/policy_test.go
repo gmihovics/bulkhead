@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"bulkhead/internal/api"
-	"bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/proxy"
 )
 
 func TestApplyPolicyChange(t *testing.T) {

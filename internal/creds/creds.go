@@ -8,8 +8,8 @@ import (
 	"os"
 	"slices"
 
-	"bulkhead/internal/proxy"
-	"bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/store"
 )
 
 // Granted returns the config rules for a sandbox's grants. A grant whose

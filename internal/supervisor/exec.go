@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"bulkhead/internal/creds"
-	"bulkhead/internal/netutil"
-	"bulkhead/internal/proto"
+	"github.com/gmihovics/bulkhead/internal/creds"
+	"github.com/gmihovics/bulkhead/internal/netutil"
+	"github.com/gmihovics/bulkhead/internal/proto"
 )
 
 // agentDialTimeout bounds connecting to the guest agent for a new session.

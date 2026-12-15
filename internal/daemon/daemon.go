@@ -19,13 +19,13 @@ import (
 	"sync"
 	"time"
 
-	"bulkhead/internal/api"
-	"bulkhead/internal/image"
-	"bulkhead/internal/netutil"
-	"bulkhead/internal/proto"
-	"bulkhead/internal/proxy"
-	"bulkhead/internal/store"
-	"bulkhead/internal/supervisor"
+	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/image"
+	"github.com/gmihovics/bulkhead/internal/netutil"
+	"github.com/gmihovics/bulkhead/internal/proto"
+	"github.com/gmihovics/bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/supervisor"
 )
 
 var (

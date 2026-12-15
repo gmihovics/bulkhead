@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"bulkhead/internal/api"
-	"bulkhead/internal/client"
+	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/client"
 )
 
 func credentialCmd() *cobra.Command {

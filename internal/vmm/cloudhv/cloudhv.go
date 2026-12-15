@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"bulkhead/internal/vmm"
+	"github.com/gmihovics/bulkhead/internal/vmm"
 )
 
 type Backend struct {

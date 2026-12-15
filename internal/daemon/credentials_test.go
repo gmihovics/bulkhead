@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"bulkhead/internal/proxy"
-	"bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/store"
 )
 
 var testCfg = store.Config{Credentials: []store.CredentialRule{

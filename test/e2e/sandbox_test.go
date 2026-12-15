@@ -16,7 +16,7 @@ import (
 
 	"github.com/creack/pty"
 
-	"bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/store"
 )
 
 func TestSandbox(t *testing.T) {

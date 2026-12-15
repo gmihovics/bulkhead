@@ -15,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
-	"bulkhead/internal/api"
-	"bulkhead/internal/netutil"
-	"bulkhead/internal/proto"
+	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/netutil"
+	"github.com/gmihovics/bulkhead/internal/proto"
 )
 
 // ErrNotRunning means no supervisor answers on the socket.

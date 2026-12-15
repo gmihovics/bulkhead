@@ -25,7 +25,7 @@ import (
 	"syscall"
 	"time"
 
-	"bulkhead/internal/netutil"
+	"github.com/gmihovics/bulkhead/internal/netutil"
 )
 
 // Credential is injected into HTTPS requests to Host. Value is resolved on

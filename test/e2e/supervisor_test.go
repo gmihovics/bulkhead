@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"bulkhead/internal/client"
-	"bulkhead/internal/proto"
+	"github.com/gmihovics/bulkhead/internal/client"
+	"github.com/gmihovics/bulkhead/internal/proto"
 )
 
 // supervisorPID finds the supervisor process for a sandbox.

@@ -16,7 +16,7 @@ import (
 
 	"github.com/creack/pty"
 
-	"bulkhead/internal/proto"
+	"github.com/gmihovics/bulkhead/internal/proto"
 )
 
 // outputDrainTimeout bounds how long we wait for a TTY's output after the

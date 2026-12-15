@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"bulkhead/internal/api"
-	"bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/store"
 )
 
 // grantCredentials adds names to sb.Credentials, adding each credential's

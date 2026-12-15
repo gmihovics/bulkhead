@@ -11,8 +11,8 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"bulkhead/internal/proto"
-	"bulkhead/internal/supervisor"
+	"github.com/gmihovics/bulkhead/internal/proto"
+	"github.com/gmihovics/bulkhead/internal/supervisor"
 )
 
 type execOptions struct {

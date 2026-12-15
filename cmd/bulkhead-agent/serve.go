@@ -16,8 +16,8 @@ import (
 	"github.com/mdlayher/vsock"
 	"golang.org/x/sys/unix"
 
-	"bulkhead/internal/netutil"
-	"bulkhead/internal/proto"
+	"github.com/gmihovics/bulkhead/internal/netutil"
+	"github.com/gmihovics/bulkhead/internal/proto"
 )
 
 const (

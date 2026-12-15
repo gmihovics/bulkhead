@@ -28,11 +28,11 @@ import (
 	"syscall"
 	"time"
 
-	"bulkhead/internal/api"
-	"bulkhead/internal/netutil"
-	"bulkhead/internal/proxy"
-	"bulkhead/internal/store"
-	"bulkhead/internal/vmm"
+	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/netutil"
+	"github.com/gmihovics/bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/vmm"
 )
 
 // ErrAlreadyRunning means another supervisor holds the sandbox's lock.

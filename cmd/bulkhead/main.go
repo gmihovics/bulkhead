@@ -19,13 +19,13 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"bulkhead/internal/api"
-	"bulkhead/internal/client"
-	"bulkhead/internal/daemon"
-	"bulkhead/internal/image"
-	"bulkhead/internal/proxy"
-	"bulkhead/internal/store"
-	"bulkhead/internal/supervisor"
+	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/client"
+	"github.com/gmihovics/bulkhead/internal/daemon"
+	"github.com/gmihovics/bulkhead/internal/image"
+	"github.com/gmihovics/bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/supervisor"
 )
 
 func main() {

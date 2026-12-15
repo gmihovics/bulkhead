@@ -27,7 +27,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 
-	"bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/store"
 )
 
 // CredentialsLabel lists, comma-separated, the credentials an image needs,

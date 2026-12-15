@@ -3,8 +3,8 @@
 package supervisor
 
 import (
-	"bulkhead/internal/vmm"
-	"bulkhead/internal/vmm/vz"
+	"github.com/gmihovics/bulkhead/internal/vmm"
+	"github.com/gmihovics/bulkhead/internal/vmm/vz"
 )
 
 func defaultBackend() vmm.Backend { return vz.New() }

@@ -16,7 +16,7 @@ import (
 
 	"github.com/Code-Hex/vz/v3"
 
-	"bulkhead/internal/vmm"
+	"github.com/gmihovics/bulkhead/internal/vmm"
 )
 
 type Backend struct{}

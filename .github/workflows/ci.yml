@@ -1,0 +1,70 @@
+# Checks every push to main and every pull request.
+#
+# The end-to-end suite (make e2e) is not run here: it boots real VMs, which
+# needs a virtualization-capable host, a guest kernel and Docker. Run it
+# locally before merging (see CONTRIBUTING.md).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (vet, test, agent)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: |
+          go vet ./...
+          go vet -tags e2e ./test/e2e
+
+      - name: Unit tests
+        run: go test -race -count=1 ./...
+
+      - name: Build guest agent (amd64, arm64)
+        run: make agent
+
+  macos:
+    name: macOS (vet, test, signed CLI)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: make vet
+
+      - name: Unit tests
+        run: go test -race -count=1 ./...
+
+      # The vz backend uses cgo and only compiles on macOS; the Makefile also
+      # signs the binary with the virtualization entitlement.
+      - name: Build and sign bulkhead
+        run: |
+          make bulkhead
+          codesign -d --entitlements - bin/bulkhead | grep -q com.apple.security.virtualization

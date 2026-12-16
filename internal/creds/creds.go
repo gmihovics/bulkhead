@@ -6,6 +6,7 @@ package creds
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/gmihovics/bulkhead/internal/proxy"
 	"github.com/gmihovics/bulkhead/internal/store"
@@ -23,24 +24,45 @@ func Granted(cfg store.Config, granted []string) []store.CredentialRule {
 	return out
 }
 
-// Lookup returns the header value to inject for a credential, by name.
-// The daemon resolves values (from the secret store or its environment) and
-// delivers them to each supervisor; supervisors look them up here.
-type Lookup func(credential string) (string, bool)
+// BoundValue is a credential's header value and the one host it may be
+// sent to. The daemon resolves it against the config and the secret's own
+// hosts; the supervisor reads config.json itself, so the host travels with
+// the value and is checked again at injection: editing config.json behind
+// a running supervisor cannot redirect a value.
+type BoundValue struct {
+	Value string `json:"value"`
+	Host  string `json:"host"`
+}
+
+// Values are a sandbox's credential values, by credential name.
+type Values map[string]BoundValue
+
+// Lookup returns the header value to inject for a credential on host. It
+// reports false when there is no value or it is bound to another host.
+type Lookup func(credential, host string) (string, bool)
+
+// Get implements Lookup over v.
+func (v Values) Get(credential, host string) (string, bool) {
+	b, ok := v[credential]
+	if !ok || !strings.EqualFold(strings.TrimSuffix(b.Host, "."), strings.TrimSuffix(host, ".")) {
+		return "", false
+	}
+	return b.Value, true
+}
 
 // ProxyCredentials turns rules into injectable headers whose values come
 // from lookup at request time, so rotations apply without rebuilding.
 func ProxyCredentials(rules []store.CredentialRule, lookup Lookup) []proxy.Credential {
 	out := make([]proxy.Credential, 0, len(rules))
 	for _, rule := range rules {
-		name := rule.Name
+		name, host := rule.Name, rule.Host
 		out = append(out, proxy.Credential{
 			Host:   rule.Host,
 			Header: rule.Header,
 			Value: func() (string, error) {
-				v, ok := lookup(name)
+				v, ok := lookup(name, host)
 				if !ok {
-					return "", fmt.Errorf("no value for credential %q: its secret is missing, the store is locked, or its env var is unset", name)
+					return "", fmt.Errorf("no value for credential %q on %s: its secret is missing, not allowed for this host, the store is locked, or its env var is unset", name, host)
 				}
 				return v, nil
 			},

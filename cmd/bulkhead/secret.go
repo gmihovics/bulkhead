@@ -270,10 +270,18 @@ func runInit(ctx context.Context, c *client.Client, f *methodFlags, noRecoveryKe
 
 func secretSetCmd() *cobra.Command {
 	var fromEnv string
+	var hosts []string
 	cmd := &cobra.Command{
 		Use:   "set NAME",
-		Short: "Store a secret (prompts without echo, or reads stdin)",
+		Short: "Store a secret and the hosts it may be sent to",
+		Long: "Store a secret's value (prompted without echo, or read from stdin) and the\n" +
+			"hosts it may be sent to. The proxy injects it only on those hosts, whatever\n" +
+			"a credential says, so a changed credential cannot redirect it. Hosts change\n" +
+			"only by setting the value again.\n\n" +
+			"Without --host, a secret keeps its hosts, and a new one takes the hosts of\n" +
+			"the credentials in config.json that name it.",
 		Example: "  bulkhead secret set opencode-go\n" +
+			"  bulkhead secret set opencode-go --host opencode.ai\n" +
 			"  bulkhead secret set opencode-go --from-env OPENCODE_API_KEY\n" +
 			"  op read op://vault/item/key | bulkhead secret set opencode-go",
 		Args: cobra.ExactArgs(1),
@@ -316,20 +324,22 @@ func secretSetCmd() *cobra.Command {
 			if value == "" {
 				return errors.New("empty value; nothing stored")
 			}
-			res, err := c.SetSecret(ctx, name, value)
+			res, err := c.SetSecret(ctx, name, value, hosts)
 			if err != nil {
 				return err
 			}
+			fmt.Printf("saved %s, sent only to %s\n", name, strings.Join(res.Hosts, ", "))
 			if used := usedBy(ctx, c, name); len(used) > 0 {
-				fmt.Printf("saved %s (used by credential %s)\n", name, strings.Join(used, ", "))
+				fmt.Printf("used by credential %s\n", strings.Join(used, ", "))
 			} else {
-				fmt.Printf("saved %s (not used yet: set \"secret\": %q on a credential in config.json)\n", name, name)
+				fmt.Printf("not used yet: add a credential with \"secret\": %q in config.json\n", name)
 			}
 			printWarnings(res.Warnings)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&fromEnv, "from-env", "", "read the value from this environment variable")
+	cmd.Flags().StringArrayVar(&hosts, "host", nil, "a host the secret may be sent to (repeat for several; replaces the current hosts)")
 	return cmd
 }
 
@@ -397,9 +407,13 @@ func secretLsCmd() *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tUPDATED\tUSED BY")
+			fmt.Fprintln(tw, "NAME\tHOSTS\tUPDATED\tUSED BY")
 			for _, s := range st.Secrets {
-				fmt.Fprintf(tw, "%s\t%s\t%s\n", s.Name, s.UpdatedAt.Local().Format(time.DateTime), orDash(strings.Join(s.UsedBy, ", ")))
+				hosts := strings.Join(s.Hosts, ", ")
+				if s.Hosts == nil {
+					hosts = "none (set it again with --host)"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Name, hosts, s.UpdatedAt.Local().Format(time.DateTime), orDash(strings.Join(s.UsedBy, ", ")))
 			}
 			return tw.Flush()
 		},

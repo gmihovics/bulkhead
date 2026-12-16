@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/gmihovics/bulkhead/internal/api"
 	"github.com/gmihovics/bulkhead/internal/creds"
+	"github.com/gmihovics/bulkhead/internal/proxy"
 	"github.com/gmihovics/bulkhead/internal/secrets"
 	"github.com/gmihovics/bulkhead/internal/store"
 	"github.com/gmihovics/bulkhead/internal/supervisor"
@@ -52,11 +54,14 @@ func (d *Daemon) resolve(rule store.CredentialRule) (string, error) {
 	var raw string
 	switch {
 	case rule.Secret != "":
-		v, err := d.secrets.Get(rule.Secret)
+		sec, err := d.secrets.Get(rule.Secret)
 		if err != nil {
 			return "", err
 		}
-		raw = string(v)
+		if err := allowedHost(rule, sec.Hosts); err != nil {
+			return "", err
+		}
+		raw = string(sec.Value)
 	default:
 		raw = os.Getenv(rule.ValueEnv)
 		if raw == "" {
@@ -66,18 +71,110 @@ func (d *Daemon) resolve(rule store.CredentialRule) (string, error) {
 	return creds.HeaderValue(rule, raw), nil
 }
 
+// allowedHost checks that a secret may be sent to a credential's host. The
+// secret's hosts were chosen by whoever entered its value, so a credential
+// (in config.json or through the API) cannot redirect it elsewhere.
+func allowedHost(rule store.CredentialRule, hosts []string) error {
+	if hosts == nil {
+		return fmt.Errorf("secret %s has no hosts yet; set it again with --host %s", rule.Secret, rule.Host)
+	}
+	host, err := proxy.NormalizeHostPattern(rule.Host)
+	if err == nil && slices.Contains(hosts, host) {
+		return nil
+	}
+	return fmt.Errorf("secret %s may only be sent to %s, not %s; to allow it, set the value again: bulkhead secret set %s %s",
+		rule.Secret, strings.Join(hosts, ", "), rule.Host, rule.Secret, hostFlags(append(slices.Clone(hosts), rule.Host)))
+}
+
+func hostFlags(hosts []string) string {
+	flags := make([]string, len(hosts))
+	for i, h := range hosts {
+		flags[i] = "--host " + h
+	}
+	return strings.Join(flags, " ")
+}
+
+// secretHosts validates the hosts a secret may be sent to: exact
+// hostnames, since credentials for secrets name one host.
+func secretHosts(hosts []string) ([]string, error) {
+	out := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		n, err := proxy.NormalizeHostPattern(h)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		if strings.HasPrefix(n, "*.") {
+			return nil, fmt.Errorf("%w: secrets go to exact hosts, not %q", ErrInvalid, h)
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// bindLegacySecrets gives hosts to secrets stored before secrets had them:
+// the hosts of the credentials that use each one now. It runs once the
+// store is unlocked, and only ever changes such secrets; later host changes
+// need the value.
+func (d *Daemon) bindLegacySecrets() {
+	list, err := d.secrets.List()
+	if err != nil {
+		d.log.Warn("secret hosts upgrade", "err", err)
+		return
+	}
+	cfg, err := d.store.LoadConfig()
+	if err != nil {
+		d.log.Warn("secret hosts upgrade", "err", err)
+		return
+	}
+	bindings := legacyBindings(list, cfg)
+	for _, s := range list {
+		hosts, ok := bindings[s.Name]
+		switch {
+		case s.Hosts != nil:
+		case !ok:
+			d.log.Warn("secret has no hosts and no credential uses it; set it again with --host to use it", "name", s.Name)
+		default:
+			if err := d.secrets.Bind(s.Name, hosts); err != nil {
+				d.log.Warn("secret hosts upgrade", "name", s.Name, "err", err)
+				continue
+			}
+			d.log.Info("secret bound to the hosts of the credentials using it", "name", s.Name, "hosts", hosts)
+		}
+	}
+}
+
+// legacyBindings maps each secret without hosts to the hosts of the
+// credentials that use it.
+func legacyBindings(list []secrets.Info, cfg store.Config) map[string][]string {
+	out := map[string][]string{}
+	for _, s := range list {
+		if s.Hosts != nil {
+			continue
+		}
+		for _, r := range cfg.Credentials {
+			if r.Secret != s.Name {
+				continue
+			}
+			if h, err := proxy.NormalizeHostPattern(r.Host); err == nil && !strings.HasPrefix(h, "*.") {
+				out[s.Name] = append(out[s.Name], h)
+			}
+		}
+	}
+	return out
+}
+
 // sandboxSecrets resolves the values for a sandbox's granted credentials.
 // While the secret store is locked, store-backed credentials are listed in
 // Keep so a running supervisor holds on to what it has: locking is
 // temporary. Anything else that cannot be resolved (a deleted secret, an
 // unset env var) is left out, so the supervisor drops it.
 func (d *Daemon) sandboxSecrets(sb store.Sandbox, cfg store.Config) supervisor.SecretUpdate {
-	u := supervisor.SecretUpdate{Values: map[string]string{}}
+	u := supervisor.SecretUpdate{Values: creds.Values{}}
 	for _, rule := range creds.Granted(cfg, sb.Credentials) {
 		v, err := d.resolve(rule)
 		switch {
 		case err == nil:
-			u.Values[rule.Name] = v
+			u.Values[rule.Name] = creds.BoundValue{Value: v, Host: rule.Host}
 		case errors.Is(err, secrets.ErrLocked):
 			u.Keep = append(u.Keep, rule.Name)
 		}
@@ -195,7 +292,7 @@ func (d *Daemon) SecretsStatus() (api.SecretsStatus, error) {
 		Secrets:           []api.SecretInfo{},
 	}
 	for _, s := range list {
-		info := api.SecretInfo{Name: s.Name, UpdatedAt: s.UpdatedAt}
+		info := api.SecretInfo{Name: s.Name, UpdatedAt: s.UpdatedAt, Hosts: s.Hosts}
 		for _, r := range cfg.Credentials {
 			if r.Secret == s.Name {
 				info.UsedBy = append(info.UsedBy, r.Name)
@@ -268,6 +365,7 @@ func (d *Daemon) ChangeUnlockMethods(m api.MethodChange) error {
 		if err := d.secrets.Unlock(proof); err != nil {
 			return secretsErr(err)
 		}
+		d.bindLegacySecrets()
 	}
 
 	var adds []secrets.KeySource
@@ -307,6 +405,7 @@ func (d *Daemon) UnlockSecrets(ctx context.Context, m api.UnlockMethod) (api.Sec
 			continue
 		}
 		d.log.Info("secret store unlocked", "method", src.ID())
+		d.bindLegacySecrets()
 		// Running sandboxes may have been waiting for these values.
 		return api.SecretsResult{Warnings: d.pushAll(ctx, nil)}, nil
 	}
@@ -318,7 +417,11 @@ func (d *Daemon) LockSecrets() {
 	d.log.Info("secret store locked")
 }
 
-func (d *Daemon) SetSecret(ctx context.Context, name string, value []byte) (api.SecretsResult, error) {
+// SetSecret stores a value and the hosts it may be sent to. Without hosts,
+// a secret keeps the ones it has, or a new one gets those of the
+// credentials that name it; since the caller supplies the value, it may
+// choose any hosts.
+func (d *Daemon) SetSecret(ctx context.Context, name string, value []byte, hosts []string) (api.SecretsResult, error) {
 	if len(value) == 0 {
 		return api.SecretsResult{}, fmt.Errorf("%w: empty secret value", ErrInvalid)
 	}
@@ -327,11 +430,54 @@ func (d *Daemon) SetSecret(ctx context.Context, name string, value []byte) (api.
 	} else if !ok {
 		return api.SecretsResult{}, secretsErr(secrets.ErrNotInitialized)
 	}
-	if err := d.secrets.Set(name, value); err != nil {
+	if d.secrets.Locked() {
+		return api.SecretsResult{}, secretsErr(secrets.ErrLocked)
+	}
+	hosts, err := secretHosts(hosts)
+	if err != nil {
+		return api.SecretsResult{}, err
+	}
+	if len(hosts) == 0 {
+		if hosts, err = d.defaultHosts(name); err != nil {
+			return api.SecretsResult{}, err
+		}
+	}
+	if err := d.secrets.Set(name, value, hosts); err != nil {
+		if errors.Is(err, secrets.ErrNoHosts) {
+			return api.SecretsResult{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
 		return api.SecretsResult{}, secretsErr(err)
 	}
-	d.log.Info("secret set", "name", name)
-	return api.SecretsResult{Warnings: d.pushAll(ctx, usesSecret(name))}, nil
+	d.log.Info("secret set", "name", name, "hosts", hosts)
+	return api.SecretsResult{Hosts: hosts, Warnings: d.pushAll(ctx, usesSecret(name))}, nil
+}
+
+// defaultHosts are a secret's current hosts, or those of the credentials
+// that name it.
+func (d *Daemon) defaultHosts(name string) ([]string, error) {
+	list, err := d.secrets.List()
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range list {
+		if s.Name == name && s.Hosts != nil {
+			return s.Hosts, nil
+		}
+	}
+	cfg, err := d.store.LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+	var hosts []string
+	for _, r := range cfg.Credentials {
+		if r.Secret == name {
+			hosts = append(hosts, r.Host)
+		}
+	}
+	if len(hosts) == 0 {
+		return nil, fmt.Errorf("%w: say which hosts secret %s may be sent to (--host)", ErrInvalid, name)
+	}
+	return secretHosts(hosts)
 }
 
 func (d *Daemon) DeleteSecret(ctx context.Context, name string) (api.SecretsResult, error) {

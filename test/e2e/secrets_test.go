@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -65,7 +66,7 @@ func TestSecretStoreCredential(t *testing.T) {
 	recovery := readRecoveryKey(t, recoveryFile)
 
 	r := cli(t, "store-secret-1\n", "secret", "set", "e2e-httpbin")
-	if r.code != 0 || !strings.Contains(r.stdout, "used by credential httpbin-store") {
+	if r.code != 0 || !strings.Contains(r.stdout, "used by credential httpbin-store") || !strings.Contains(r.stdout, "sent only to httpbin.org") {
 		t.Fatalf("secret set: %s", r)
 	}
 	ls := mustCLI(t, "secret", "ls")
@@ -82,6 +83,8 @@ func TestSecretStoreCredential(t *testing.T) {
 	// Rotation reaches the running sandbox without a restart.
 	mustCLIIn(t, "store-secret-2\n", "secret", "set", "e2e-httpbin")
 	waitForKey(t, name, "store-secret-2")
+
+	checkSecretCannotBeRedirected(t, name)
 
 	// Locking keeps running sandboxes working with what they hold.
 	mustCLI(t, "secret", "lock")
@@ -113,6 +116,63 @@ func TestSecretStoreCredential(t *testing.T) {
 	waitForKey(t, name, "")
 
 	checkRecoveryKeyGuardsMethods(t, recovery)
+}
+
+// A credential decides where a secret goes. Redirecting it, here by
+// editing config.json behind a running sandbox, must not send the secret to
+// the new host until the secret is set again with that host.
+func checkSecretCannotBeRedirected(t *testing.T, name string) {
+	t.Helper()
+	const echo = "postman-echo.com"
+	orig, err := testStore.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirected := orig
+	redirected.Credentials = slices.Clone(orig.Credentials)
+	for i, r := range redirected.Credentials {
+		if r.Name == "httpbin-store" {
+			redirected.Credentials[i].Host = echo
+		}
+	}
+	if err := saveConfig(testStore, redirected); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := saveConfig(testStore, orig); err != nil {
+			t.Error(err)
+		}
+	})
+	// Allowing the host makes the supervisor re-read config.json.
+	mustCLI(t, "policy", "allow", name, echo)
+	echoKey := func() string {
+		r := sh(t, name, "curl -sS --max-time 20 https://"+echo+"/headers")
+		if !strings.Contains(r.stdout, `"headers"`) {
+			t.Fatalf("%s unreachable: %s", echo, r)
+		}
+		return r.stdout
+	}
+	time.Sleep(2 * time.Second) // let the reload land
+	if out := echoKey(); strings.Contains(out, "store-secret") {
+		t.Fatalf("the secret was sent to %s after the credential was redirected:\n%s", echo, out)
+	}
+	if out := mustCLI(t, "credential", "ls"); !strings.Contains(out, "may only be sent to httpbin.org") {
+		t.Errorf("credential ls should say why it is unavailable:\n%s", out)
+	}
+	// Knowing the value, anyone may allow the new host.
+	mustCLIIn(t, "store-secret-3\n", "secret", "set", "e2e-httpbin", "--host", "httpbin.org", "--host", echo)
+	eventually(t, 10, func() error {
+		if !strings.Contains(echoKey(), "store-secret-3") {
+			time.Sleep(time.Second)
+			return fmt.Errorf("not injected on %s after allowing it", echo)
+		}
+		return nil
+	})
+	if err := saveConfig(testStore, orig); err != nil {
+		t.Fatal(err)
+	}
+	mustCLIIn(t, "store-secret-2\n", "secret", "set", "e2e-httpbin", "--host", "httpbin.org")
+	mustCLI(t, "policy", "revoke", name, echo)
 }
 
 // Anything that can reach the daemon could otherwise add an unlock method it

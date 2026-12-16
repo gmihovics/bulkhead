@@ -242,13 +242,16 @@ bulkhead credential revoke box github        # live; stops injection, the host s
 bulkhead credential ls box
 ```
 
+If a credential shows as unavailable, `credential ls` says why, for example
+a secret that may not be sent to the credential's host.
+
 `bulkhead run IMAGE` grants what the image declares in a label, like the
 Claude template's `LABEL dev.bulkhead.credentials="anthropic"`.
 
 | Field | Meaning |
 | --- | --- |
 | `name` | What sandboxes are granted by |
-| `host` | Exact host to inject into (wildcards are refused for secrets) |
+| `host` | Exact host to inject into (wildcards are refused for secrets); a secret is only sent there if the secret allows the host |
 | `header` | Header to set, replacing any value the guest sent |
 | `secret` | Name of a secret in the encrypted store (`bulkhead secret set NAME`) |
 | `valueEnv` | Or: daemon environment variable holding the value |
@@ -291,6 +294,16 @@ harmless.
 ### Secrets
 
 Secret values live in `~/.bulkhead/secrets.db`, encrypted with AES-256-GCM.
+Each secret is **sent only to the hosts it was stored with**, whatever a
+credential says: a credential pointed at another host, by mistake or by
+something that can edit `config.json` or reach the daemon, gets nothing.
+The hosts change only by entering the value again:
+
+```sh
+bulkhead secret set opencode-go                       # new: hosts of the credentials naming it
+bulkhead secret set opencode-go --host opencode.ai    # explicit; replaces the hosts
+```
+
 The data key that encrypts them is itself stored only encrypted by one or
 more **unlock methods**:
 

@@ -202,9 +202,9 @@ func (c *Client) ChangeUnlockMethods(ctx context.Context, m api.MethodChange) er
 
 // SetSecret stores a secret's value. Values can be written but never read
 // back through the API.
-func (c *Client) SetSecret(ctx context.Context, name, value string) (api.SecretsResult, error) {
+func (c *Client) SetSecret(ctx context.Context, name, value string, hosts []string) (api.SecretsResult, error) {
 	var out api.SecretsResult
-	return out, c.do(ctx, http.MethodPut, "/v1/secrets/"+url.PathEscape(name), api.SecretValue{Value: value}, &out)
+	return out, c.do(ctx, http.MethodPut, "/v1/secrets/"+url.PathEscape(name), api.SecretValue{Value: value, Hosts: hosts}, &out)
 }
 
 func (c *Client) DeleteSecret(ctx context.Context, name string) (api.SecretsResult, error) {

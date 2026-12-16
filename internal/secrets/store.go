@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +33,8 @@ var (
 	ErrInitialized    = errors.New("secret store is already initialized")
 	ErrNotFound       = errors.New("secret not found")
 	ErrWrongKey       = errors.New("key does not unlock this secret store")
+	ErrNoHosts        = errors.New("a secret needs at least one host it may be sent to")
+	ErrBound          = errors.New("secret already has hosts; set its value again to change them")
 )
 
 const dekSize = 32 // AES-256
@@ -47,9 +51,18 @@ func ValidName(name string) error {
 
 // Info describes a stored secret without its value.
 type Info struct {
-	Name      string    `json:"name"`
+	Name string `json:"name"`
+	// Hosts the secret may be sent to; nil for a secret stored before
+	// secrets had hosts (see Bind).
+	Hosts     []string  `json:"hosts"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Secret is a decrypted secret and the hosts it may be sent to.
+type Secret struct {
+	Value []byte
+	Hosts []string // nil: stored before secrets had hosts; not usable until bound
 }
 
 type Store struct {
@@ -87,10 +100,15 @@ func Open(path string) (*Store, error) {
 			nonce      BLOB NOT NULL,
 			ciphertext BLOB NOT NULL,
 			created_at INTEGER NOT NULL,
-			updated_at INTEGER NOT NULL
+			updated_at INTEGER NOT NULL,
+			hosts      TEXT
 		);`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("prepare secret store: %w", err)
+	}
+	if err := addHostsColumn(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade secret store: %w", err)
 	}
 	return &Store{db: db}, nil
 }
@@ -307,48 +325,147 @@ func (s *Store) key() ([]byte, error) {
 	return s.dek, nil
 }
 
-// aad binds a ciphertext to its secret's name, so rows cannot be swapped.
-func aad(name string) []byte { return []byte("bulkhead secret " + name) }
+// addHostsColumn upgrades a store created before secrets had hosts.
+func addHostsColumn(db *sql.DB) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('secrets') WHERE name = 'hosts'`)
+	if err != nil {
+		return err
+	}
+	has := rows.Next()
+	rows.Close()
+	if has {
+		return nil
+	}
+	_, err = db.Exec(`ALTER TABLE secrets ADD COLUMN hosts TEXT`)
+	return err
+}
 
-func (s *Store) Set(name string, value []byte) error {
+// aad binds a ciphertext to its secret's name and hosts, so rows cannot be
+// swapped and the hosts cannot be edited in the database: either breaks
+// decryption. hosts is nil only for secrets stored before hosts existed.
+func aad(name string, hosts []string) []byte {
+	if hosts == nil {
+		return []byte("bulkhead secret " + name)
+	}
+	return []byte("bulkhead secret v2 " + name + "\x00" + strings.Join(hosts, ","))
+}
+
+// canonicalHosts lowercases, sorts and deduplicates hosts. Callers
+// validate hostnames; this only refuses what would make the encoding
+// ambiguous.
+func canonicalHosts(hosts []string) ([]string, error) {
+	out := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" || strings.ContainsAny(h, ",\x00 ") {
+			return nil, fmt.Errorf("invalid host %q", h)
+		}
+		out = append(out, h)
+	}
+	slices.Sort(out)
+	out = slices.Compact(out)
+	if len(out) == 0 {
+		return nil, ErrNoHosts
+	}
+	return out, nil
+}
+
+// Set stores a value and the hosts it may be sent to. Changing hosts
+// requires the value, so nothing that can only reach the store's API can
+// redirect a secret it does not know.
+func (s *Store) Set(name string, value []byte, hosts []string) error {
 	if err := ValidName(name); err != nil {
+		return err
+	}
+	hosts, err := canonicalHosts(hosts)
+	if err != nil {
 		return err
 	}
 	dek, err := s.key()
 	if err != nil {
 		return err
 	}
-	nonce, ct, err := seal(dek, value, aad(name))
+	return s.write(dek, name, value, hosts, true)
+}
+
+func (s *Store) write(dek []byte, name string, value []byte, hosts []string, touch bool) error {
+	nonce, ct, err := seal(dek, value, aad(name, hosts))
+	if err != nil {
+		return err
+	}
+	hj, err := json.Marshal(hosts)
 	if err != nil {
 		return err
 	}
 	now := time.Now().UnixNano()
+	update := "nonce = excluded.nonce, ciphertext = excluded.ciphertext, hosts = excluded.hosts"
+	if touch {
+		update += ", updated_at = excluded.updated_at"
+	}
 	_, err = s.db.Exec(`
-		INSERT INTO secrets (name, nonce, ciphertext, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET nonce = excluded.nonce, ciphertext = excluded.ciphertext,
-			updated_at = excluded.updated_at`,
-		name, nonce, ct, now, now)
+		INSERT INTO secrets (name, nonce, ciphertext, created_at, updated_at, hosts) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(name) DO UPDATE SET `+update,
+		name, nonce, ct, now, now, string(hj))
 	return err
 }
 
-func (s *Store) Get(name string) ([]byte, error) {
+// Get decrypts a secret and verifies its hosts.
+func (s *Store) Get(name string) (Secret, error) {
 	dek, err := s.key()
 	if err != nil {
-		return nil, err
+		return Secret{}, err
 	}
 	var nonce, ct []byte
-	err = s.db.QueryRow(`SELECT nonce, ciphertext FROM secrets WHERE name = ?`, name).Scan(&nonce, &ct)
+	var hostsJSON sql.NullString
+	err = s.db.QueryRow(`SELECT nonce, ciphertext, hosts FROM secrets WHERE name = ?`, name).Scan(&nonce, &ct, &hostsJSON)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
+		return Secret{}, fmt.Errorf("%w: %s", ErrNotFound, name)
 	}
 	if err != nil {
-		return nil, err
+		return Secret{}, err
 	}
-	v, err := open(dek, nonce, ct, aad(name))
+	hosts, err := parseHosts(hostsJSON)
 	if err != nil {
-		return nil, fmt.Errorf("secret %s failed to decrypt; the store may be damaged: %w", name, err)
+		return Secret{}, fmt.Errorf("secret %s: %w", name, err)
 	}
-	return v, nil
+	v, err := open(dek, nonce, ct, aad(name, hosts))
+	if err != nil {
+		return Secret{}, fmt.Errorf("secret %s failed to decrypt or its hosts were altered; the store may be damaged: %w", name, err)
+	}
+	return Secret{Value: v, Hosts: hosts}, nil
+}
+
+// Bind gives hosts to a secret stored before secrets had them. It is the
+// one-time upgrade of such secrets; afterwards hosts change only with the
+// value (Set).
+func (s *Store) Bind(name string, hosts []string) error {
+	hosts, err := canonicalHosts(hosts)
+	if err != nil {
+		return err
+	}
+	sec, err := s.Get(name)
+	if err != nil {
+		return err
+	}
+	if sec.Hosts != nil {
+		return fmt.Errorf("%s: %w", name, ErrBound)
+	}
+	dek, err := s.key()
+	if err != nil {
+		return err
+	}
+	return s.write(dek, name, sec.Value, hosts, false)
+}
+
+func parseHosts(v sql.NullString) ([]string, error) {
+	if !v.Valid {
+		return nil, nil
+	}
+	var hosts []string
+	if err := json.Unmarshal([]byte(v.String), &hosts); err != nil || hosts == nil {
+		return nil, errors.New("unreadable hosts")
+	}
+	return hosts, nil
 }
 
 func (s *Store) Delete(name string) error {
@@ -364,7 +481,7 @@ func (s *Store) Delete(name string) error {
 
 // List returns every secret's name and timestamps. It works while locked.
 func (s *Store) List() ([]Info, error) {
-	rows, err := s.db.Query(`SELECT name, created_at, updated_at FROM secrets ORDER BY name`)
+	rows, err := s.db.Query(`SELECT name, created_at, updated_at, hosts FROM secrets ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -373,9 +490,12 @@ func (s *Store) List() ([]Info, error) {
 	for rows.Next() {
 		var i Info
 		var c, u int64
-		if err := rows.Scan(&i.Name, &c, &u); err != nil {
+		var hosts sql.NullString
+		if err := rows.Scan(&i.Name, &c, &u, &hosts); err != nil {
 			return nil, err
 		}
+		// Informational: Get verifies the hosts against the ciphertext.
+		i.Hosts, _ = parseHosts(hosts)
 		i.CreatedAt, i.UpdatedAt = time.Unix(0, c).UTC(), time.Unix(0, u).UTC()
 		out = append(out, i)
 	}

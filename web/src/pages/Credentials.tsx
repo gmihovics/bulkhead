@@ -35,6 +35,11 @@ export function Credentials() {
                   <Badge color={c.available ? 'green' : 'orange'} variant="light">
                     {c.available ? 'yes' : 'no'}
                   </Badge>
+                  {c.problem && (
+                    <Text size="xs" c="dimmed" maw={360}>
+                      {c.problem}
+                    </Text>
+                  )}
                 </Table.Td>
               </Table.Tr>
             ))}

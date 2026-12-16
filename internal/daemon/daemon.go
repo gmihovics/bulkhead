@@ -89,14 +89,18 @@ func New(s *store.Store, log *slog.Logger, agentPath string) (*Daemon, error) {
 		return nil, fmt.Errorf("open secret store: %w", err)
 	}
 	autoUnlock(secretStore, log)
-	return &Daemon{
+	d := &Daemon{
 		secrets:   secretStore,
 		store:     s,
 		log:       log,
 		agentPath: agentPath,
 		exe:       exe,
 		starting:  map[string]bool{},
-	}, nil
+	}
+	if !secretStore.Locked() {
+		d.bindLegacySecrets()
+	}
+	return d, nil
 }
 
 func pruneInitramfs(dir string, log *slog.Logger) {

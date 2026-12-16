@@ -36,13 +36,13 @@ func TestRoundTripAndPersistence(t *testing.T) {
 	if ok, _ := s.Initialized(); ok {
 		t.Fatal("new store reports initialized")
 	}
-	if err := s.Set("x", []byte("v")); !errors.Is(err, ErrLocked) {
+	if err := s.Set("x", []byte("v"), testHosts); !errors.Is(err, ErrLocked) {
 		t.Fatalf("set before init = %v, want ErrLocked", err)
 	}
 	if err := s.Init(kf); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Set("opencode-go", []byte("oc_sk_real")); err != nil {
+	if err := s.Set("opencode-go", []byte("oc_sk_real"), testHosts); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -61,13 +61,13 @@ func TestRoundTripAndPersistence(t *testing.T) {
 	if err := s.Unlock(kf); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := s.Get("opencode-go"); err != nil || string(v) != "oc_sk_real" {
+	if v, err := s.Get("opencode-go"); err != nil || string(v.Value) != "oc_sk_real" {
 		t.Fatalf("get = %q, %v", v, err)
 	}
-	if err := s.Set("opencode-go", []byte("rotated")); err != nil {
+	if err := s.Set("opencode-go", []byte("rotated"), testHosts); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := s.Get("opencode-go"); string(v) != "rotated" {
+	if v, _ := s.Get("opencode-go"); string(v.Value) != "rotated" {
 		t.Errorf("after update = %q", v)
 	}
 	if err := s.Delete("opencode-go"); err != nil {
@@ -85,7 +85,7 @@ func TestDatabaseHoldsNoPlaintext(t *testing.T) {
 		t.Fatal(err)
 	}
 	marker := []byte("PLAINTEXT-MARKER-1f9c2e")
-	if err := s.Set("k", marker); err != nil {
+	if err := s.Set("k", marker, testHosts); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -128,15 +128,15 @@ func TestCiphertextIsBoundToItsName(t *testing.T) {
 	if err := s.Init(newKeyFile(t)); err != nil {
 		t.Fatal(err)
 	}
-	s.Set("a", []byte("secret-a"))
-	s.Set("b", []byte("secret-b"))
+	s.Set("a", []byte("secret-a"), testHosts)
+	s.Set("b", []byte("secret-b"), testHosts)
 	// Someone with write access to the file swaps the two rows' contents.
 	if _, err := s.db.Exec(`UPDATE secrets SET ciphertext = (SELECT ciphertext FROM secrets WHERE name='a'),
 		nonce = (SELECT nonce FROM secrets WHERE name='a') WHERE name='b'`); err != nil {
 		t.Fatal(err)
 	}
 	if v, err := s.Get("b"); err == nil {
-		t.Fatalf("swapped ciphertext decrypted as %q; it must fail", v)
+		t.Fatalf("swapped ciphertext decrypted as %q; it must fail", v.Value)
 	}
 }
 
@@ -150,7 +150,7 @@ func TestMethods(t *testing.T) {
 	if err := s.Init(kf); !errors.Is(err, ErrInitialized) {
 		t.Errorf("second init = %v", err)
 	}
-	s.Set("k", []byte("v"))
+	s.Set("k", []byte("v"), testHosts)
 
 	pass := Passphrase{Value: []byte("a backup passphrase")}
 	if err := s.AddMethod(pass); err != nil {
@@ -164,7 +164,7 @@ func TestMethods(t *testing.T) {
 	if err := s.Unlock(pass); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := s.Get("k"); string(v) != "v" {
+	if v, _ := s.Get("k"); string(v.Value) != "v" {
 		t.Errorf("via backup = %q", v)
 	}
 	if err := s.RemoveMethod("keyfile"); err != nil {
@@ -215,12 +215,12 @@ func TestKeychainRoundTrip(t *testing.T) {
 	if err := s.Init(Keychain{}, newKeyFile(t)); err != nil {
 		t.Fatal(err)
 	}
-	s.Set("k", []byte("from keychain"))
+	s.Set("k", []byte("from keychain"), testHosts)
 	s.Lock()
 	if err := s.Unlock(Keychain{}); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := s.Get("k"); string(v) != "from keychain" {
+	if v, _ := s.Get("k"); string(v.Value) != "from keychain" {
 		t.Errorf("got %q", v)
 	}
 	// Removing the method deletes the keychain item.

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Badge, Button, Code, Group, Modal, PasswordInput, SegmentedControl, Stack, Table, Text, TextInput } from '@mantine/core';
+import { Alert, Badge, Button, Code, Group, Modal, PasswordInput, SegmentedControl, Stack, Table, TagsInput, Text, TextInput } from '@mantine/core';
 import { api, type SecretInfo, type SecretsStatus, type UnlockMethod } from '../api';
 import { errorMessage, notifyWarnings, useAction, usePoll } from '../hooks';
 import { ago, dateTime } from '../format';
@@ -50,7 +50,8 @@ export function Secrets() {
             <Text size="sm">unlock methods: {s.methods.join(', ')}</Text>
           </Group>
           <Text size="sm" c="dimmed">
-            Values are encrypted on disk and can be written but never read back, here or through the API. Running
+            Values are encrypted on disk and can be written but never read back, here or through the API. Each is
+          sent only to its hosts, whatever a credential says. Running
             sandboxes keep the values they hold while the store is locked. Unlock methods change only with the
             recovery key, in a terminal (<Code>bulkhead secret add-method</Code>).
           </Text>
@@ -63,6 +64,7 @@ export function Secrets() {
             <Table.Thead>
               <Table.Tr>
                 <Table.Th>Name</Table.Th>
+                <Table.Th>Sent only to</Table.Th>
                 <Table.Th>Updated</Table.Th>
                 <Table.Th>Used by credential</Table.Th>
                 <Table.Th />
@@ -72,6 +74,15 @@ export function Secrets() {
               {s.secrets.map((sec) => (
                 <Table.Tr key={sec.name}>
                   <Table.Td>{sec.name}</Table.Td>
+                  <Table.Td>
+                    {sec.hosts ? (
+                      sec.hosts.join(', ')
+                    ) : (
+                      <Text c="orange" size="sm">
+                        no hosts: replace it to choose
+                      </Text>
+                    )}
+                  </Table.Td>
                   <Table.Td title={dateTime(sec.updatedAt)}>{ago(sec.updatedAt)}</Table.Td>
                   <Table.Td>{sec.usedBy?.join(', ') || <Text c="dimmed" size="sm">not used</Text>}</Table.Td>
                   <Table.Td>
@@ -90,27 +101,48 @@ export function Secrets() {
           </Table>
         )}
       </Section>
-      <SetSecret name={setting} locked={s.locked} onClose={() => setSetting(null)} onSaved={st.refresh} />
+      <SetSecret
+        name={setting}
+        currentHosts={s.secrets.find((x) => x.name === setting)?.hosts ?? []}
+        locked={s.locked}
+        onClose={() => setSetting(null)}
+        onSaved={st.refresh}
+      />
       <DeleteSecret secret={deleting} onClose={() => setDeleting(undefined)} onDeleted={st.refresh} />
       <Unlock status={s} opened={unlocking} onClose={() => setUnlocking(false)} onUnlocked={st.refresh} />
     </>
   );
 }
 
-function SetSecret({ name, locked, onClose, onSaved }: { name: string | null; locked: boolean; onClose: () => void; onSaved: () => void }) {
+function SetSecret({
+  name,
+  currentHosts,
+  locked,
+  onClose,
+  onSaved,
+}: {
+  name: string | null;
+  currentHosts: string[];
+  locked: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const isNew = name === '';
   const [newName, setNewName] = useState('');
   const [value, setValue] = useState('');
+  const [hosts, setHosts] = useState<string[] | null>(null); // null: unchanged
+  const shownHosts = hosts ?? currentHosts;
   const [busy, run] = useAction();
   const target = isNew ? newName : (name ?? '');
   const nameError = isNew && newName !== '' && !namePattern.test(newName) ? "lowercase letters, digits, '.', '_' or '-'" : undefined;
   const close = () => {
     setNewName('');
     setValue('');
+    setHosts(null);
     onClose();
   };
   const save = async () => {
-    const ok = await run(async () => notifyWarnings((await api.setSecret(target, value)).warnings), `${target} saved`);
+    const ok = await run(async () => notifyWarnings((await api.setSecret(target, value, hosts ?? [])).warnings), `${target} saved`);
     if (ok) {
       close();
       onSaved();
@@ -128,6 +160,17 @@ function SetSecret({ name, locked, onClose, onSaved }: { name: string | null; lo
           onChange={(e) => setValue(e.currentTarget.value)}
           autoComplete="off"
           data-autofocus={!isNew || undefined}
+        />
+        <TagsInput
+          label="Sent only to"
+          description={
+            isNew
+              ? 'Hosts the proxy may send it to. Empty: the hosts of the credentials that name it.'
+              : 'Hosts the proxy may send it to; they change only together with the value.'
+          }
+          placeholder="api.example.com"
+          value={shownHosts}
+          onChange={setHosts}
         />
         <Text size="xs" c="dimmed">
           Reference it from a credential in config.json with <Code>"secret": "{target || 'NAME'}"</Code>.

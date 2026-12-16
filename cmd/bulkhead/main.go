@@ -22,6 +22,7 @@ import (
 
 	"github.com/gmihovics/bulkhead/internal/api"
 	"github.com/gmihovics/bulkhead/internal/client"
+	"github.com/gmihovics/bulkhead/internal/creds"
 	"github.com/gmihovics/bulkhead/internal/image"
 	"github.com/gmihovics/bulkhead/internal/proxy"
 	"github.com/gmihovics/bulkhead/internal/store"
@@ -93,7 +94,7 @@ func newRoot() *app {
 
 // readSecretsFD reads the credential values the daemon passes to a new
 // supervisor on an inherited pipe, then closes it.
-func readSecretsFD() (map[string]string, error) {
+func readSecretsFD() (creds.Values, error) {
 	fd := os.Getenv(supervisor.SecretsFDEnv)
 	if fd == "" {
 		return nil, nil // started by hand: no credentials
@@ -106,7 +107,7 @@ func readSecretsFD() (map[string]string, error) {
 	syscall.CloseOnExec(n)
 	f := os.NewFile(uintptr(n), "secrets")
 	defer f.Close()
-	var values map[string]string
+	var values creds.Values
 	if err := json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&values); err != nil {
 		return nil, fmt.Errorf("read credential values from the daemon: %w", err)
 	}

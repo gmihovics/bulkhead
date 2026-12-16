@@ -117,12 +117,39 @@ type SecretValue struct {
 	Hosts []string `json:"hosts,omitempty"`
 }
 
+// CredentialSpec defines a credential whose value comes from the secret
+// store. Credentials reading the daemon's environment (valueEnv) can only
+// be defined in config.json: unlike secrets, env values carry no hosts of
+// their own, so the API must not be able to point them anywhere.
+type CredentialSpec struct {
+	Name     string            `json:"name"`
+	Host     string            `json:"host"`
+	Header   string            `json:"header"`
+	Secret   string            `json:"secret"`
+	Format   string            `json:"format,omitempty"`
+	GuestEnv map[string]string `json:"guestEnv,omitempty"`
+}
+
+// CredentialResult reports a credential change.
+type CredentialResult struct {
+	Credential *CredentialInfo `json:"credential,omitempty"`
+	// RevokedFrom lists sandboxes a forced delete revoked it from.
+	RevokedFrom []string `json:"revokedFrom,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
+}
+
 // CredentialInfo describes a configured credential. The secret itself is
 // never sent over the API.
 type CredentialInfo struct {
-	Name   string `json:"name"`
-	Host   string `json:"host"`
-	Header string `json:"header"`
+	Name     string            `json:"name"`
+	Host     string            `json:"host"`
+	Header   string            `json:"header"`
+	Secret   string            `json:"secret,omitempty"`
+	ValueEnv string            `json:"valueEnv,omitempty"`
+	Format   string            `json:"format,omitempty"`
+	GuestEnv map[string]string `json:"guestEnv,omitempty"` // placeholders, not secrets
+	// GrantedTo lists the sandboxes granted it.
+	GrantedTo []string `json:"grantedTo"`
 	// Source is where the value comes from: "secret NAME" or "env $VAR".
 	Source string `json:"source"`
 	// Available reports whether the daemon can resolve the value now;

@@ -136,9 +136,30 @@ export interface CredentialInfo {
   name: string;
   host: string;
   header: string;
+  secret?: string;
+  valueEnv?: string;
+  format?: string;
+  guestEnv?: Record<string, string>;
+  grantedTo: string[];
   source: string;
   available: boolean;
   problem?: string;
+}
+
+/** A secret-backed credential; env-backed ones are defined in config.json. */
+export interface CredentialSpec {
+  name: string;
+  host: string;
+  header: string;
+  secret: string;
+  format?: string;
+  guestEnv?: Record<string, string>;
+}
+
+export interface CredentialResult {
+  credential?: CredentialInfo;
+  revokedFrom?: string[];
+  warnings?: string[];
 }
 
 export interface CreateRequest {
@@ -218,4 +239,9 @@ export const api = {
   lock: () => apiJSON<void>('POST', '/v1/secrets/lock'),
 
   credentials: () => apiJSON<CredentialInfo[]>('GET', '/v1/credentials'),
+  createCredential: (spec: CredentialSpec) => apiJSON<CredentialResult>('POST', '/v1/credentials', spec),
+  replaceCredential: (spec: CredentialSpec) =>
+    apiJSON<CredentialResult>('PUT', `/v1/credentials/${enc(spec.name)}`, spec),
+  deleteCredential: (name: string, force: boolean) =>
+    apiJSON<CredentialResult>('DELETE', `/v1/credentials/${enc(name)}?force=${force}`),
 };

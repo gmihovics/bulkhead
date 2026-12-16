@@ -232,7 +232,19 @@ the same CDN.
 
 Credentials are defined in `config.json`. Each takes its value from the
 encrypted secret store (`"secret"`) or from the daemon's environment
-(`"valueEnv"`). Sandboxes get **no credentials unless granted**:
+(`"valueEnv"`). Secret-backed ones can be managed from the CLI or the web UI.
+A secret is only sent to its own hosts, so a credential cannot redirect it.
+Env-backed ones carry no such binding, so they are edited only in
+`config.json`:
+
+```sh
+bulkhead credential add github --host api.github.com --format "Bearer %s"   # secret: github
+bulkhead secret set github                   # its hosts default to the credential's
+bulkhead credential edit github --guest-env GH_TOKEN=placeholder            # live
+bulkhead credential rm github [--force]      # --force revokes it from sandboxes first
+```
+
+Sandboxes get **no credentials unless granted**:
 
 ```sh
 bulkhead credential ls                       # configured, and whether the daemon has each secret
@@ -399,8 +411,8 @@ even with no daemon running. `bulkhead stop` is what stops a sandbox.
 
 `bulkhead-web` is a separate program that serves a browser UI for the
 daemon: status, sandboxes (create, start, stop, remove), egress policy with
-the live allow/deny log, credential grants, secrets (add, replace, delete,
-lock, unlock) and logs. It talks only to the daemon's socket.
+the live allow/deny log, credentials (add, edit, delete) and grants, secrets
+(add, replace, delete, lock, unlock) and logs. It talks only to the daemon's socket.
 
 ```sh
 make web                       # builds the UI (needs Node.js) and bin/bulkhead-web

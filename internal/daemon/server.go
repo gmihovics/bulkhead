@@ -210,6 +210,24 @@ func (d *Daemon) Handler() http.Handler {
 		list, err := d.Credentials()
 		reply(w, list, err)
 	})
+	mux.HandleFunc("POST /v1/credentials", func(w http.ResponseWriter, r *http.Request) {
+		var spec api.CredentialSpec
+		if decode(w, r, &spec) {
+			res, err := d.CreateCredential(spec)
+			reply(w, res, err)
+		}
+	})
+	mux.HandleFunc("PUT /v1/credentials/{name}", func(w http.ResponseWriter, r *http.Request) {
+		var spec api.CredentialSpec
+		if decode(w, r, &spec) {
+			res, err := d.ReplaceCredential(r.Context(), r.PathValue("name"), spec)
+			reply(w, res, err)
+		}
+	})
+	mux.HandleFunc("DELETE /v1/credentials/{name}", func(w http.ResponseWriter, r *http.Request) {
+		res, err := d.DeleteCredential(r.Context(), r.PathValue("name"), r.URL.Query().Get("force") == "true")
+		reply(w, res, err)
+	})
 	mux.HandleFunc("PATCH /v1/sandboxes/{name}/credentials", func(w http.ResponseWriter, r *http.Request) {
 		var change api.CredentialChange
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&change); err != nil {
@@ -320,7 +338,7 @@ func statusFor(err error) int {
 		return http.StatusLocked
 	case errors.Is(err, ErrForbidden):
 		return http.StatusForbidden
-	case errors.Is(err, ErrExists), errors.Is(err, ErrNotRunning), errors.Is(err, ErrRunning):
+	case errors.Is(err, ErrExists), errors.Is(err, ErrNotRunning), errors.Is(err, ErrRunning), errors.Is(err, ErrInUse):
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

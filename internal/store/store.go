@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,8 +28,9 @@ import (
 )
 
 var (
-	ErrNotFound    = errors.New("not found")
-	ErrInvalidName = errors.New("invalid name")
+	ErrNotFound      = errors.New("not found")
+	ErrInvalidName   = errors.New("invalid name")
+	ErrInvalidConfig = errors.New("invalid configuration")
 )
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
@@ -161,8 +163,13 @@ func (c *Config) validate() error {
 			return fmt.Errorf("credential %q: host must be exact; a wildcard would send the secret to every subdomain", r.Name)
 		}
 		r.Host = host
-		if r.Header == "" || strings.ContainsAny(r.Header, " :\r\n") {
-			return fmt.Errorf("credential %q: invalid header name %q", r.Name, r.Header)
+		if err := validHeader(r.Header); err != nil {
+			return fmt.Errorf("credential %q: %w", r.Name, err)
+		}
+		for k := range r.GuestEnv {
+			if !envNameRE.MatchString(k) {
+				return fmt.Errorf("credential %q: invalid guestEnv name %q", r.Name, k)
+			}
 		}
 		switch {
 		case r.Secret != "" && r.ValueEnv != "":
@@ -179,6 +186,75 @@ func (c *Config) validate() error {
 		}
 	}
 	return nil
+}
+
+var (
+	headerRE  = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$") // RFC 9110 token
+	envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// Headers the proxy must control itself; a credential setting them
+	// could break framing or routing.
+	reservedHeaders = map[string]bool{
+		"host": true, "content-length": true, "transfer-encoding": true, "connection": true,
+		"upgrade": true, "te": true, "trailer": true, "keep-alive": true,
+		"proxy-connection": true, "proxy-authorization": true, "proxy-authenticate": true,
+	}
+)
+
+func validHeader(h string) error {
+	if !headerRE.MatchString(h) {
+		return fmt.Errorf("invalid header name %q", h)
+	}
+	if reservedHeaders[strings.ToLower(h)] {
+		return fmt.Errorf("header %q is managed by the proxy and cannot carry a credential", h)
+	}
+	return nil
+}
+
+// UpdateCredentials rewrites the credentials in config.json with fn,
+// leaving every other field of the file as it is, and refuses a result
+// that would not load. Callers serialize updates.
+func (s *Store) UpdateCredentials(fn func([]CredentialRule) ([]CredentialRule, error)) error {
+	path := filepath.Join(s.Root, "config.json")
+	raw := map[string]json.RawMessage{}
+	b, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return err
+	default:
+		if err := json.Unmarshal(b, &raw); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	cfg, err := s.LoadConfig()
+	if err != nil {
+		return err
+	}
+	rules, err := fn(slices.Clone(cfg.Credentials))
+	if err != nil {
+		return err
+	}
+	if len(rules) == 0 {
+		delete(raw, "credentials")
+	} else if raw["credentials"], err = json.Marshal(rules); err != nil {
+		return err
+	}
+	out, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		return err
+	}
+	var check Config
+	if err := json.Unmarshal(out, &check); err != nil {
+		return err
+	}
+	if err := check.validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(out, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 type Image struct {

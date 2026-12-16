@@ -31,6 +31,7 @@ import (
 
 var (
 	ErrExists     = errors.New("already exists")
+	ErrInUse      = errors.New("is in use")
 	ErrNotRunning = errors.New("not running")
 	ErrRunning    = errors.New("is running")
 )

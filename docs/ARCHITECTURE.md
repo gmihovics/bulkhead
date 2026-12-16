@@ -158,7 +158,12 @@ lost.
   cannot redirect it either. Secrets stored before this existed are bound
   once, at the first unlock, to the hosts of the credentials using them
   then. Env-var credentials have no such binding: `config.json` is trusted
-  for them.
+  for them, and the API can delete them but not create or change them.
+- **Credential definitions.** `POST/PUT/DELETE /v1/credentials` edit only
+  the `credentials` of `config.json`, keeping every other field, refusing a
+  result that would not load (reserved headers such as `Host` or
+  `Transfer-Encoding` included), and writing atomically. Deleting one that
+  is granted needs `force`, which revokes it from those sandboxes first.
 - **Resolution.** Only the daemon unlocks the store and reads the
   environment. It resolves the values of a sandbox's granted credentials
   (formatted into header values) and nothing else.

@@ -1,68 +1,62 @@
 # Contributing
 
-## Branching: git flow
+## Branching
 
-Bulkhead uses [git flow](https://nvie.com/posts/a-successful-git-branching-model/).
+Bulkhead uses a single long-lived branch, `main`, with short-lived branches
+merged into it (often called GitHub flow or trunk-based development).
 
-| Branch | Purpose | Created from | Merges into |
-| --- | --- | --- | --- |
-| `main` | Released code only. Every commit is a tagged release. | | |
-| `develop` | Integration branch; the next release takes shape here. | `main` | |
-| `feature/<name>` | New work: features, refactors, docs, tests. | `develop` | `develop` |
-| `bugfix/<name>` | Fixes for unreleased work. | `develop` | `develop` |
-| `release/<version>` | Stabilizing a release: version bumps, last fixes, notes. | `develop` | `main` and `develop` |
-| `hotfix/<version>` | Urgent fixes to a release. | `main` | `main` and `develop` |
-
-Rules:
-
-- Never commit directly to `main` or `develop`; merge into them.
-- Merge with `--no-ff` so each feature stays visible as a unit in history.
-- Use short, lowercase, hyphenated names: `feature/sni-check`,
-  `bugfix/exec-exit-code`, `release/0.2.0`, `hotfix/0.2.1`.
-- Keep feature branches short-lived; rebase on `develop` if they fall behind
-  before merging.
-- Delete branches once merged.
+- **`main` is always releasable.** Everything on it has passed the checks
+  below.
+- **All work happens on a branch from `main`:** `feature/<name>` for new work
+  (features, refactors, docs, tests) and `bugfix/<name>` for fixes. Use short,
+  lowercase, hyphenated names: `feature/sni-check`, `bugfix/exec-exit-code`.
+- **Never commit directly to `main`.** Merge with `--no-ff`, so each change
+  stays visible as a unit in history.
+- **Keep branches small and short-lived.** Rebase on `main` if a branch falls
+  behind before merging. Work that is not ready for users goes behind a flag
+  rather than living on a long branch.
+- **Delete branches once merged.**
 
 ### Day to day
 
 ```sh
-git switch develop && git pull
+git switch main && git pull
 git switch -c feature/my-change
 # ... commit ...
 make vet test e2e
-git switch develop && git pull
+git switch main && git pull
 git merge --no-ff feature/my-change
-git push origin develop
+git push origin main
 git branch -d feature/my-change
 git push origin --delete feature/my-change   # if it was pushed
 ```
 
 ### Releases
 
-Versions follow [Semantic Versioning](https://semver.org/); while the
-project is pre-1.0, minor versions may change behavior. Tags are
-`v<version>`.
+A release is an annotated tag on `main`. Versions follow
+[Semantic Versioning](https://semver.org/); while the project is pre-1.0,
+minor versions may change behavior.
 
 ```sh
-git switch -c release/0.2.0 develop
-# final fixes only; update the release notes
-git switch main && git merge --no-ff release/0.2.0
+git switch main && git pull
 git tag -a v0.2.0 -m "Bulkhead 0.2.0"
-git switch develop && git merge --no-ff release/0.2.0
-git push origin main develop v0.2.0
-git branch -d release/0.2.0
+git push origin v0.2.0
 ```
 
-Hotfixes work the same way, but branch from `main`.
+To patch an older release, branch from its tag, fix, tag the result, and
+merge the fix into `main` as well:
 
-The repository's git config carries the git-flow settings, so with the
-[git-flow tool](https://github.com/petervanderdoes/gitflow-avh) installed the
-same steps are `git flow feature start my-change`, `git flow release start
-0.2.0`, and so on. A fresh clone needs `git flow init -d` once.
+```sh
+git switch -c bugfix/0.2.1 v0.2.0
+# ... fix, test ...
+git tag -a v0.2.1 -m "Bulkhead 0.2.1"
+git push origin v0.2.1
+git switch main && git merge --no-ff bugfix/0.2.1 && git push origin main
+```
 
 ## Before merging
 
-Every merge into `develop` should pass:
+Every merge into `main` must pass:
 
 ```sh
 make vet     # host, Linux and the e2e suite

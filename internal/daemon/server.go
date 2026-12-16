@@ -9,10 +9,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/egresslog"
+	"github.com/gmihovics/bulkhead/internal/logtail"
 	"github.com/gmihovics/bulkhead/internal/netutil"
 	"github.com/gmihovics/bulkhead/internal/store"
 )
@@ -90,6 +93,45 @@ func (d *Daemon) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/daemon", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, d.Status(), nil)
+	})
+	mux.HandleFunc("GET /v1/daemon/logs", func(w http.ResponseWriter, r *http.Request) {
+		d.serveLog(w, r, d.store.DaemonLog())
+	})
+	mux.HandleFunc("GET /v1/images", func(w http.ResponseWriter, r *http.Request) {
+		imgs, err := d.store.ListImages()
+		if imgs == nil {
+			imgs = []store.Image{}
+		}
+		reply(w, imgs, err)
+	})
+	mux.HandleFunc("GET /v1/sandboxes/{name}/egress", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if _, err := d.store.GetSandbox(name); err != nil {
+			reply(w, nil, err)
+			return
+		}
+		n, err := lineCount(r)
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		entries, err := egresslog.Last(d.store.ProxyLogPath(name), n)
+		reply(w, entries, err)
+	})
+	mux.HandleFunc("GET /v1/sandboxes/{name}/logs/{log}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if _, err := d.store.GetSandbox(name); err != nil {
+			reply(w, nil, err)
+			return
+		}
+		switch r.PathValue("log") {
+		case "supervisor":
+			d.serveLog(w, r, d.store.SupervisorLog(name))
+		case "console":
+			d.serveLog(w, r, d.store.ConsoleLog(name))
+		default:
+			reply(w, nil, fmt.Errorf("%w: unknown log %q (supervisor or console)", ErrInvalid, r.PathValue("log")))
+		}
 	})
 	// Stops the daemon; running sandboxes are not affected.
 	mux.HandleFunc("POST /v1/daemon/stop", func(w http.ResponseWriter, r *http.Request) {
@@ -215,6 +257,42 @@ func (d *Daemon) handleExec(w http.ResponseWriter, r *http.Request) {
 	useImageCmd := r.URL.Query().Get("command") == api.ExecUseImageCommand
 	// The request context ends with the hijack; the session lives until either side closes.
 	d.Exec(context.Background(), name, conn, useImageCmd)
+}
+
+const (
+	defaultLogLines = 200
+	maxLogLines     = 10000
+	maxLogBytes     = 4 << 20
+)
+
+// lineCount reads ?lines=N (default 200, at most 10000).
+func lineCount(r *http.Request) (int, error) {
+	v := r.URL.Query().Get("lines")
+	if v == "" {
+		return defaultLogLines, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > maxLogLines {
+		return 0, fmt.Errorf("%w: lines must be 1 to %d", ErrInvalid, maxLogLines)
+	}
+	return n, nil
+}
+
+// serveLog sends the last ?lines= lines of a log file as plain text.
+func (d *Daemon) serveLog(w http.ResponseWriter, r *http.Request, path string) {
+	n, err := lineCount(r)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	b, err := logtail.File(path, n, maxLogBytes)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write(b)
 }
 
 func reply(w http.ResponseWriter, v any, err error) {

@@ -313,7 +313,7 @@ The full roadmap is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#known-limitat
 
 ## Development
 
-Work happens on `develop` using git flow; see
+Work happens on short-lived branches merged into `main`; see
 [CONTRIBUTING.md](CONTRIBUTING.md) for branching, releases and what must pass
 before a merge.
 

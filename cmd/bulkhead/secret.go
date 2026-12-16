@@ -125,6 +125,14 @@ func readSecretValue(prompt string) (string, error) {
 	return strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r"), nil
 }
 
+// printWarnings reports what a successful change could not do, such as
+// updating a running sandbox.
+func printWarnings(warnings []string) {
+	for _, w := range warnings {
+		fmt.Fprintln(os.Stderr, "warning: "+w)
+	}
+}
+
 func interactive() bool {
 	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 }
@@ -308,14 +316,16 @@ func secretSetCmd() *cobra.Command {
 			if value == "" {
 				return errors.New("empty value; nothing stored")
 			}
-			if err := c.SetSecret(ctx, name, value); err != nil {
+			res, err := c.SetSecret(ctx, name, value)
+			if err != nil {
 				return err
 			}
 			if used := usedBy(ctx, c, name); len(used) > 0 {
-				fmt.Printf("saved %s (used by credential %s; running sandboxes updated)\n", name, strings.Join(used, ", "))
+				fmt.Printf("saved %s (used by credential %s)\n", name, strings.Join(used, ", "))
 			} else {
 				fmt.Printf("saved %s (not used yet: set \"secret\": %q on a credential in config.json)\n", name, name)
 			}
+			printWarnings(res.Warnings)
 			return nil
 		},
 	}
@@ -348,9 +358,11 @@ func secretRmCmd() *cobra.Command {
 			}
 			var errs []error
 			for _, name := range args {
-				if err := c.DeleteSecret(cmd.Context(), name); err != nil {
+				res, err := c.DeleteSecret(cmd.Context(), name)
+				if err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", name, err))
 				}
+				printWarnings(res.Warnings)
 			}
 			return errors.Join(errs...)
 		},
@@ -419,10 +431,12 @@ func secretUnlockCmd() *cobra.Command {
 					return err
 				}
 			}
-			if err := c.UnlockSecrets(cmd.Context(), m); err != nil {
+			res, err := c.UnlockSecrets(cmd.Context(), m)
+			if err != nil {
 				return err
 			}
 			fmt.Println("secret store unlocked")
+			printWarnings(res.Warnings)
 			return nil
 		},
 	}

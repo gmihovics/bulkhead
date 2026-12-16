@@ -119,9 +119,7 @@ func printCredentialsResult(res api.CredentialsResult) {
 	if len(res.AddedHosts) > 0 {
 		fmt.Println("allowed: " + strings.Join(res.AddedHosts, ", ") + " (needed by the granted credentials)")
 	}
-	for _, w := range res.Warnings {
-		fmt.Fprintln(os.Stderr, "warning: "+w)
-	}
+	printWarnings(res.Warnings)
 }
 
 // warnUnavailable reports granted credentials whose secret the daemon lacks.

@@ -86,8 +86,25 @@ func (d *Daemon) sandboxSecrets(sb store.Sandbox, cfg store.Config) supervisor.S
 }
 
 // pushSecrets sends a running sandbox its current credential values. A
-// stopped sandbox gets them when it starts.
-func (d *Daemon) pushSecrets(ctx context.Context, name string) error {
+// stopped sandbox gets them when it starts. A failure is returned as a
+// warning, not an error: the change that triggered the push is already
+// saved, and one unreachable sandbox must not make it look failed. Warnings
+// are also logged.
+func (d *Daemon) pushSecrets(ctx context.Context, name string) (warning string) {
+	err := d.tryPushSecrets(ctx, name)
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, supervisor.ErrOutdated):
+		warning = fmt.Sprintf("sandbox %s runs a supervisor from an older bulkhead that cannot receive secret updates; restart it to apply them: bulkhead stop %s && bulkhead start %s", name, name, name)
+	default:
+		warning = fmt.Sprintf("could not give running sandbox %s the new values: %v", name, err)
+	}
+	d.log.Warn("secrets not applied to a running sandbox", "name", name, "err", err)
+	return warning
+}
+
+func (d *Daemon) tryPushSecrets(ctx context.Context, name string) error {
 	sb, err := d.store.GetSandbox(name)
 	if err != nil {
 		return err
@@ -99,23 +116,28 @@ func (d *Daemon) pushSecrets(ctx context.Context, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	err = d.supervisor(name).PushSecrets(ctx, d.sandboxSecrets(sb, cfg))
-	if err == nil || errors.Is(err, supervisor.ErrNotRunning) {
+	if errors.Is(err, supervisor.ErrNotRunning) {
 		return nil
 	}
-	return fmt.Errorf("saved, but not applied to the running sandbox %s: %w", name, err)
+	return err
 }
 
-// pushAll pushes secrets to every running sandbox matching keep (all if nil).
-func (d *Daemon) pushAll(ctx context.Context, keep func(store.Sandbox, store.Config) bool) error {
+// pushAll pushes secrets to every running sandbox matching keep (all if
+// nil), returning a warning for each one that could not take them.
+func (d *Daemon) pushAll(ctx context.Context, keep func(store.Sandbox, store.Config) bool) []string {
 	sbs, err := d.store.ListSandboxes()
-	if err != nil {
-		return err
+	if err == nil {
+		var cfg store.Config
+		if cfg, err = d.store.LoadConfig(); err == nil {
+			return d.pushEach(ctx, sbs, cfg, keep)
+		}
 	}
-	cfg, err := d.store.LoadConfig()
-	if err != nil {
-		return err
-	}
-	var errs []error
+	d.log.Warn("secrets not applied to running sandboxes", "err", err)
+	return []string{fmt.Sprintf("could not give running sandboxes the new values: %v", err)}
+}
+
+func (d *Daemon) pushEach(ctx context.Context, sbs []store.Sandbox, cfg store.Config, keep func(store.Sandbox, store.Config) bool) []string {
+	var warnings []string
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, sb := range sbs {
@@ -125,15 +147,16 @@ func (d *Daemon) pushAll(ctx context.Context, keep func(store.Sandbox, store.Con
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := d.pushSecrets(ctx, sb.Name); err != nil {
+			if w := d.pushSecrets(ctx, sb.Name); w != "" {
 				mu.Lock()
-				errs = append(errs, err)
+				warnings = append(warnings, w)
 				mu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	slices.Sort(warnings)
+	return warnings
 }
 
 // usesSecret reports whether a sandbox is granted a credential backed by
@@ -272,10 +295,10 @@ func (d *Daemon) ChangeUnlockMethods(m api.MethodChange) error {
 	return nil
 }
 
-func (d *Daemon) UnlockSecrets(ctx context.Context, m api.UnlockMethod) error {
+func (d *Daemon) UnlockSecrets(ctx context.Context, m api.UnlockMethod) (api.SecretsResult, error) {
 	srcs, err := keySources(m)
 	if err != nil {
-		return err
+		return api.SecretsResult{}, err
 	}
 	var errs []error
 	for _, src := range srcs {
@@ -285,9 +308,9 @@ func (d *Daemon) UnlockSecrets(ctx context.Context, m api.UnlockMethod) error {
 		}
 		d.log.Info("secret store unlocked", "method", src.ID())
 		// Running sandboxes may have been waiting for these values.
-		return d.pushAll(ctx, nil)
+		return api.SecretsResult{Warnings: d.pushAll(ctx, nil)}, nil
 	}
-	return secretsErr(errors.Join(errs...))
+	return api.SecretsResult{}, secretsErr(errors.Join(errs...))
 }
 
 func (d *Daemon) LockSecrets() {
@@ -295,28 +318,28 @@ func (d *Daemon) LockSecrets() {
 	d.log.Info("secret store locked")
 }
 
-func (d *Daemon) SetSecret(ctx context.Context, name string, value []byte) error {
+func (d *Daemon) SetSecret(ctx context.Context, name string, value []byte) (api.SecretsResult, error) {
 	if len(value) == 0 {
-		return fmt.Errorf("%w: empty secret value", ErrInvalid)
+		return api.SecretsResult{}, fmt.Errorf("%w: empty secret value", ErrInvalid)
 	}
 	if ok, err := d.secrets.Initialized(); err != nil {
-		return err
+		return api.SecretsResult{}, err
 	} else if !ok {
-		return secretsErr(secrets.ErrNotInitialized)
+		return api.SecretsResult{}, secretsErr(secrets.ErrNotInitialized)
 	}
 	if err := d.secrets.Set(name, value); err != nil {
-		return secretsErr(err)
+		return api.SecretsResult{}, secretsErr(err)
 	}
 	d.log.Info("secret set", "name", name)
-	return d.pushAll(ctx, usesSecret(name))
+	return api.SecretsResult{Warnings: d.pushAll(ctx, usesSecret(name))}, nil
 }
 
-func (d *Daemon) DeleteSecret(ctx context.Context, name string) error {
+func (d *Daemon) DeleteSecret(ctx context.Context, name string) (api.SecretsResult, error) {
 	if err := d.secrets.Delete(name); err != nil {
-		return secretsErr(err)
+		return api.SecretsResult{}, secretsErr(err)
 	}
 	d.log.Info("secret deleted", "name", name)
-	return d.pushAll(ctx, usesSecret(name))
+	return api.SecretsResult{Warnings: d.pushAll(ctx, usesSecret(name))}, nil
 }
 
 // Errors the API maps to statuses.

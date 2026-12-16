@@ -50,6 +50,13 @@ type CredentialsResult struct {
 	Warnings   []string `json:"warnings,omitempty"`
 }
 
+// SecretsResult reports a secret store change (unlock, set, delete). The
+// change itself succeeded; Warnings name running sandboxes that could not
+// be given the new values.
+type SecretsResult struct {
+	Warnings []string `json:"warnings,omitempty"`
+}
+
 // SecretsStatus describes the encrypted secret store. Values are never
 // returned by the API.
 type SecretsStatus struct {

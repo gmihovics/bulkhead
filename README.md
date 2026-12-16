@@ -313,6 +313,10 @@ The full roadmap is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#known-limitat
 
 ## Development
 
+Work happens on `develop` using git flow; see
+[CONTRIBUTING.md](CONTRIBUTING.md) for branching, releases and what must pass
+before a merge.
+
 ```sh
 make test     # unit tests (race detector)
 make vet      # vet for the host, for Linux, and the e2e suite

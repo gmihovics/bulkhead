@@ -46,19 +46,35 @@ sitting in its environment. Bulkhead takes a different approach:
 
 ## How it works
 
-```
- host                                               guest VM (own kernel)
-┌───────────────────────────────────────────┐      ┌──────────────────────────────┐
-│ bulkhead CLI ──▶ bulkhead daemon           │      │ bulkhead-agent (PID 1)       │
-│      │                │ control             │      │  ├─ exec sessions            │
-│      │ exec   ┌───────▼─────────────────┐   │vsock │  ├─ proxy bridge :3128       │
-│      └───────▶│ supervisor (per sandbox) │◀──┼─────▶│  ├─ dockerd                  │
-│               │  VM · egress proxy       │   │      │  └─ your agent               │
-│               │  boot config · CA        │   │      │ /dev/vda   persistent disk   │
-│               └──────────────────────────┘   │      │ /your/repo virtio-fs mount   │
-│                     │ allowlisted HTTPS      │      │ no NIC · no resolver         │
-└─────────────────────┼─────────────────────────┘      └──────────────────────────────┘
-                      ▼ internet
+```mermaid
+flowchart LR
+    subgraph host["Host"]
+        direction TB
+        cli["bulkhead CLI"]
+        daemon["bulkhead daemon<br/><i>control plane</i>"]
+        subgraph sup["Supervisor, one per sandbox"]
+            direction TB
+            vmm["VM<br/><i>vz / Cloud Hypervisor</i>"]
+            proxy["Egress proxy<br/><i>allowlist, credential injection</i>"]
+        end
+        cli -->|"create, start, policy"| daemon
+        daemon -->|control| sup
+        cli -->|"exec (direct)"| sup
+    end
+
+    subgraph guest["Guest VM: own kernel, no network card"]
+        direction TB
+        agent["bulkhead-agent, PID 1<br/><i>exec sessions, proxy bridge</i>"]
+        work["Your agent and dockerd"]
+        storage[("Persistent disk<br/>/your/repo via virtio-fs")]
+        agent <-->|"exec, all traffic"| work
+        work --- storage
+    end
+
+    internet(("Internet"))
+
+    vmm <==>|"vsock<br/>only link in or out"| agent
+    proxy ==>|"allowlisted HTTPS"| internet
 ```
 
 - **Supervisor per sandbox.** Each running sandbox is owned by its own

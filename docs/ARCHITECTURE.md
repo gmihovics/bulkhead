@@ -1,18 +1,41 @@
 # Architecture
 
-```
- host                                                     guest (microVM, own kernel)
-┌──────────────────────────────────────────────┐        ┌────────────────────────────────────┐
-│ bulkhead CLI ──unix socket/HTTP──▶ bulkhead daemon     │        │ bulkhead-agent (PID 1: mounts, reaper)  │
-│                                  │ control   │        │   └─ bulkhead-agent serve               │
-│        ┌─ bulkhead supervise NAME ────▼──────┐    │ vsock  │       ├─ :1024 exec/ping/shutdown  │
-│        │ (one detached process per VM)  │    │◀──────▶│       ├─ 0.0.0.0:3128 proxy bridge │
-│        │  VMM (CH child / vz in-proc)   │    │        │       ├─ dockerd (private engine)  │
-│        │  egress proxy  ◀── vsock:1080  │    │        │       └─ agent processes           │
-│        │  boot config   ◀── vsock:1081  │    │        │ /dev/vda  ext4 rootfs (per sandbox)│
-│        │  virtiofs share ───────────────┼────┼───────▶│ /<workspace path> (virtio-fs)      │
-│        └────────────────────────────────┘    │        │ no NIC, no resolver                │
-└──────────────────────────────────────────────┘        └────────────────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph host["Host"]
+        direction TB
+        cli["bulkhead CLI"]
+        daemon["bulkhead daemon<br/><i>stateless control plane</i>"]
+        subgraph sup["bulkhead supervise NAME: one detached process per VM"]
+            direction TB
+            vmm["VMM<br/><i>vz in-process, or cloud-hypervisor child</i>"]
+            cfg["Boot config server"]
+            proxy["Egress proxy<br/><i>allowlist, dial-time IP check,<br/>credential injection</i>"]
+        end
+        cli -->|"HTTP on unix socket"| daemon
+        daemon -->|"status, stop, reload"| sup
+        cli -->|"exec (direct)"| sup
+    end
+
+    subgraph guest["Guest VM: own kernel, no NIC, no resolver"]
+        direction TB
+        agent["bulkhead-agent<br/><i>PID 1: mounts, reaper<br/>serve: exec sessions</i>"]
+        bridge["Proxy bridge<br/><i>0.0.0.0:3128</i>"]
+        procs["Agent processes"]
+        docker["dockerd and containers"]
+        disk[("/dev/vda: ext4 rootfs<br/>workspace: virtio-fs")]
+        procs -->|"HTTP_PROXY"| bridge
+        docker -->|"HTTP_PROXY"| bridge
+        agent --- procs
+        procs --- disk
+    end
+
+    internet(("Internet"))
+
+    vmm <==>|"vsock 1024: exec"| agent
+    agent -.->|"vsock 1081: boot config"| cfg
+    bridge ==>|"vsock 1080: egress"| proxy
+    proxy ==>|"allowlisted"| internet
 ```
 
 ## Process model

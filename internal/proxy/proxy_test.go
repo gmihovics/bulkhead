@@ -337,6 +337,65 @@ func TestSetCredentials(t *testing.T) {
 	}
 }
 
+// Model APIs stream responses (server-sent events). On intercepted hosts the
+// proxy terminates TLS and relays each response; it must pass bytes on as
+// they arrive, never wait for the whole body.
+func TestInterceptStreamsResponses(t *testing.T) {
+	ca, err := LoadOrCreateCA(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pause = 1500 * time.Millisecond
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: first\n\n")
+		w.(http.Flusher).Flush()
+		time.Sleep(pause)
+		io.WriteString(w, "data: second\n\n")
+	}))
+	defer upstream.Close()
+
+	creds := []Credential{{Host: "api.example.test", Header: "x-api-key", Value: func() (string, error) { return "secret", nil }}}
+	p := New(Policy{Allow: []string{"api.example.test"}, AllowPrivate: true}, ca, creds, slog.New(slog.DiscardHandler))
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	upstreamAddr := upstream.Listener.Addr().String()
+	p.Transport.TLSClientConfig = &tls.Config{RootCAs: pool, ServerName: "example.com"}
+	p.Transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return p.dialer.DialContext(ctx, network, upstreamAddr)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go p.Serve(ctx, l)
+
+	client := &http.Client{Transport: &http.Transport{
+		Proxy:           http.ProxyURL(&url.URL{Scheme: "http", Host: l.Addr().String()}),
+		TLSClientConfig: &tls.Config{RootCAs: ca.Pool()},
+	}}
+	start := time.Now()
+	resp, err := client.Get("https://api.example.test/v1/messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	br := bufio.NewReader(resp.Body)
+	first, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); first != "data: first\n" || elapsed > pause/2 {
+		t.Fatalf("first event %q arrived after %s; the proxy buffered the response (upstream pauses %s before the rest)", first, elapsed, pause)
+	}
+	rest, err := io.ReadAll(br)
+	if err != nil || !strings.Contains(string(rest), "data: second") {
+		t.Fatalf("rest of stream = %q, %v", rest, err)
+	}
+}
+
 func TestDeniedHost(t *testing.T) {
 	h := newHarness(t, Policy{Allow: []string{"only.example.com"}}, nil)
 	_, err := h.client.Get(h.upstream.URL)

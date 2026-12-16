@@ -24,6 +24,10 @@ import (
 // ErrNotRunning means no supervisor answers on the socket.
 var ErrNotRunning = errors.New("no supervisor running")
 
+// ErrOutdated means the supervisor runs an older build that lacks the
+// endpoint; restarting the sandbox starts a current one.
+var ErrOutdated = errors.New("supervisor is from an older bulkhead")
+
 // ReadyFDEnv tells `bulkhead supervise` which inherited fd to report
 // readiness on; SecretsFDEnv which one carries its initial credential
 // values (JSON, then EOF).
@@ -145,6 +149,9 @@ func (c *Client) PushSecrets(ctx context.Context, u SecretUpdate) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound { // PUT /secrets never returns 404 itself
+		return ErrOutdated
+	}
 	if resp.StatusCode >= 300 {
 		return decodeError(resp)
 	}

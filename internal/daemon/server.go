@@ -30,11 +30,8 @@ func (d *Daemon) Serve(ctx context.Context, socketPath string) error {
 	srv := &http.Server{Handler: d.Handler()}
 	// Sandboxes kept running while no daemon was up; give them current
 	// credential values (the environment or store may have changed).
-	go func() {
-		if err := d.pushAll(ctx, nil); err != nil {
-			d.log.Warn("could not refresh credentials of running sandboxes", "err", err)
-		}
-	}()
+	// Failures are logged by pushAll.
+	go d.pushAll(ctx, nil)
 	go func() { <-ctx.Done(); srv.Close() }()
 	d.log.Info("listening", "socket", socketPath)
 	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
@@ -86,7 +83,8 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/secrets/unlock", func(w http.ResponseWriter, r *http.Request) {
 		var m api.UnlockMethod
 		if decode(w, r, &m) {
-			reply(w, nil, d.UnlockSecrets(r.Context(), m))
+			res, err := d.UnlockSecrets(r.Context(), m)
+			reply(w, res, err)
 		}
 	})
 	mux.HandleFunc("POST /v1/secrets/lock", func(w http.ResponseWriter, r *http.Request) {
@@ -103,11 +101,13 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
 		var v api.SecretValue
 		if decode(w, r, &v) {
-			reply(w, nil, d.SetSecret(r.Context(), r.PathValue("name"), []byte(v.Value)))
+			res, err := d.SetSecret(r.Context(), r.PathValue("name"), []byte(v.Value))
+			reply(w, res, err)
 		}
 	})
 	mux.HandleFunc("DELETE /v1/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, nil, d.DeleteSecret(r.Context(), r.PathValue("name")))
+		res, err := d.DeleteSecret(r.Context(), r.PathValue("name"))
+		reply(w, res, err)
 	})
 	mux.HandleFunc("GET /v1/credentials", func(w http.ResponseWriter, r *http.Request) {
 		list, err := d.Credentials()

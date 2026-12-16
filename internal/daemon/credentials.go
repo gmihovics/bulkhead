@@ -113,7 +113,10 @@ func (d *Daemon) UpdateCredentials(ctx context.Context, name string, change api.
 	}
 	// Delivers the new set of values; the supervisor drops revoked ones and
 	// resyncs its proxy.
-	return res, d.pushSecrets(ctx, name)
+	if w := d.pushSecrets(ctx, name); w != "" {
+		res.Warnings = append(res.Warnings, w)
+	}
+	return res, nil
 }
 
 func (d *Daemon) resolvable(rule store.CredentialRule) error {

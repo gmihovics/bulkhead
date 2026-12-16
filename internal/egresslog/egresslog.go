@@ -12,6 +12,8 @@ import (
 	"os"
 	"sort"
 	"time"
+
+	"github.com/gmihovics/bulkhead/internal/logtail"
 )
 
 type Decision string
@@ -25,10 +27,10 @@ const (
 )
 
 type Entry struct {
-	Time     time.Time
-	Decision Decision
-	Host     string
-	Detail   string // mode for allowed, reason or error otherwise
+	Time     time.Time `json:"time"`
+	Decision Decision  `json:"decision"`
+	Host     string    `json:"host"`
+	Detail   string    `json:"detail"` // mode for allowed, reason or error otherwise
 }
 
 type record struct {
@@ -70,6 +72,17 @@ func Parse(line []byte) (e Entry, ok bool) {
 		return Entry{}, false
 	}
 	return e, true
+}
+
+// Last returns the decisions among the last n lines of the log at path.
+func Last(path string, n int) ([]Entry, error) {
+	b, err := logtail.File(path, n, 8<<20)
+	if err != nil {
+		return nil, err
+	}
+	out := []Entry{}
+	_, err = scan(bytes.NewReader(b), func(e Entry) { out = append(out, e) })
+	return out, err
 }
 
 // Read returns every decision in the log at path. A missing log (a sandbox

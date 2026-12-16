@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/gmihovics/bulkhead/internal/creds"
@@ -66,7 +65,7 @@ func (s *supervisor) boot(ctx context.Context) error {
 		Rootfs:     sb.RootfsPath(st),
 		CPUs:       sb.CPUs,
 		MemoryMiB:  sb.MemoryMiB,
-		ConsoleLog: filepath.Join(dir, "console.log"),
+		ConsoleLog: st.ConsoleLog(name),
 	}
 	if sb.Workspace != "" {
 		spec.Shares = []vmm.Share{{Tag: workspaceTag, HostPath: sb.Workspace}}

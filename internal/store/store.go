@@ -248,6 +248,11 @@ func (s *Store) SupervisorLog(name string) string {
 	return filepath.Join(s.SandboxDir(name), "supervisor.log")
 }
 
+// ConsoleLog receives the guest's serial console: kernel and agent output.
+func (s *Store) ConsoleLog(name string) string {
+	return filepath.Join(s.SandboxDir(name), "console.log")
+}
+
 // ProxyLogPath is the egress proxy's JSON-lines decision log for a sandbox.
 func (s *Store) ProxyLogPath(name string) string {
 	return filepath.Join(s.SandboxDir(name), "proxy.log")

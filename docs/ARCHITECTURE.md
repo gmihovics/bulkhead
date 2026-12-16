@@ -63,6 +63,15 @@ socket paths to 104 bytes), so:
 - **Config changes go through files.** The daemon saves `sandbox.json` and
   asks the supervisor to `reload`; files stay the single source of truth.
 
+Daemon API (HTTP on the user-only `bulkhead.sock`, JSON unless noted):
+sandboxes (`/v1/sandboxes`, start, stop, policy, credentials), images
+(`GET /v1/images`), secrets (write-only values), credentials, and the
+daemon itself (`GET /v1/daemon`, `POST /v1/daemon/stop`). Logs are read
+through it too, bounded by `?lines=` (default 200, at most 10000):
+`GET /v1/daemon/logs` and `GET /v1/sandboxes/{name}/logs/{supervisor|console}`
+as text, and `GET /v1/sandboxes/{name}/egress` as parsed egress decisions.
+Clients such as the web UI need nothing but the socket.
+
 Supervisor control API: `GET /status`, `POST /stop`, `POST /reload`, and
 `POST /exec` (upgrade to an exec session). **The local CLI execs by
 connecting to the supervisor socket directly**, so attached sessions, like

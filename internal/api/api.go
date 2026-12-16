@@ -50,6 +50,16 @@ type CredentialsResult struct {
 	Warnings   []string `json:"warnings,omitempty"`
 }
 
+// DaemonStatus describes the running daemon.
+type DaemonStatus struct {
+	PID       int       `json:"pid"`
+	StartedAt time.Time `json:"startedAt"`
+	// Build is the VCS revision the binary was built from, "+dirty" when
+	// it had uncommitted changes; empty when unknown.
+	Build string `json:"build,omitempty"`
+	Home  string `json:"home"` // state directory
+}
+
 // SecretsResult reports a secret store change (unlock, set, delete). The
 // change itself succeeded; Warnings name running sandboxes that could not
 // be given the new values.

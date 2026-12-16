@@ -105,7 +105,7 @@ func (s *supervisor) boot(ctx context.Context) error {
 		return fail(fmt.Errorf("listen time vsock: %w", err))
 	}
 
-	p := proxy.New(sb.Policy, ca, creds.ProxyCredentials(creds.Granted(cfg, sb.Credentials)),
+	p := proxy.New(sb.Policy, ca, creds.ProxyCredentials(creds.Granted(cfg, sb.Credentials), s.lookup),
 		slog.New(slog.NewJSONHandler(proxyLog, nil)).With("sandbox", name))
 	p.DenyHint = func(host string) string {
 		return fmt.Sprintf("To allow it, run on the host: bulkhead policy allow %s %s", name, host)
@@ -139,7 +139,7 @@ func (s *supervisor) boot(ctx context.Context) error {
 func (s *supervisor) attachProxy(p *proxy.Proxy) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := syncProxy(s.o.Store, s.o.Name, p); err != nil {
+	if err := s.syncProxy(p); err != nil {
 		return err
 	}
 	s.proxy = p
@@ -147,19 +147,19 @@ func (s *supervisor) attachProxy(p *proxy.Proxy) error {
 }
 
 // syncProxy brings p in line with the stored sandbox and config.
-func syncProxy(st *store.Store, name string, p *proxy.Proxy) error {
-	sb, err := st.GetSandbox(name)
+func (s *supervisor) syncProxy(p *proxy.Proxy) error {
+	sb, err := s.o.Store.GetSandbox(s.o.Name)
 	if err != nil {
 		return err
 	}
-	cfg, err := st.LoadConfig()
+	cfg, err := s.o.Store.LoadConfig()
 	if err != nil {
 		return err
 	}
 	if !sb.Policy.Equal(p.Policy()) {
 		p.SetPolicy(sb.Policy)
 	}
-	p.SetCredentials(creds.ProxyCredentials(creds.Granted(cfg, sb.Credentials)))
+	p.SetCredentials(creds.ProxyCredentials(creds.Granted(cfg, sb.Credentials), s.lookup))
 	return nil
 }
 

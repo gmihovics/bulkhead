@@ -12,6 +12,7 @@
 //	GET  /status   state and pid
 //	POST /stop     power the guest off and exit
 //	POST /reload   re-read sandbox.json and config.json into the live proxy
+//	PUT  /secrets  replace this sandbox's credential values (from the daemon)
 //	POST /exec     upgrade to an exec session (the CLI connects here directly)
 package supervisor
 
@@ -57,6 +58,19 @@ type Options struct {
 	Log       *slog.Logger
 	// Ready, if set, receives one JSON line once boot succeeds or fails.
 	Ready io.WriteCloser
+	// Secrets are the header values for this sandbox's granted credentials,
+	// by credential name, as delivered by the daemon. The supervisor holds
+	// nothing else: it starts with a scrubbed environment.
+	Secrets map[string]string
+}
+
+// SecretUpdate replaces a supervisor's credential values. Values not listed
+// are dropped (a revoked grant), except names in Keep, whose current value
+// is retained: the daemon sends those when it cannot resolve a value right
+// now (for example while its secret store is locked).
+type SecretUpdate struct {
+	Values map[string]string `json:"values"`
+	Keep   []string          `json:"keep,omitempty"`
 }
 
 type supervisor struct {
@@ -75,6 +89,9 @@ type supervisor struct {
 
 	stopOnce sync.Once
 	stopErr  error
+
+	valuesMu sync.RWMutex
+	values   map[string]string // credential name -> header value
 }
 
 // Run boots the sandbox and serves its control socket until the VM exits.
@@ -106,7 +123,10 @@ func run(ctx context.Context, o Options) error {
 		return err
 	}
 
-	s := &supervisor{o: o, log: o.Log, startedAt: time.Now().UTC()}
+	s := &supervisor{o: o, log: o.Log, startedAt: time.Now().UTC(), values: map[string]string{}}
+	for k, v := range o.Secrets {
+		s.values[k] = v
+	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	defer s.cancel()
 
@@ -220,7 +240,33 @@ func (s *supervisor) reload() error {
 	if s.proxy == nil {
 		return nil // boot re-reads the store when it attaches the proxy
 	}
-	return syncProxy(s.o.Store, s.o.Name, s.proxy)
+	return s.syncProxy(s.proxy)
+}
+
+// lookup serves credential values to the proxy, per request.
+func (s *supervisor) lookup(credential string) (string, bool) {
+	s.valuesMu.RLock()
+	defer s.valuesMu.RUnlock()
+	v, ok := s.values[credential]
+	return v, ok
+}
+
+// updateSecrets applies an update from the daemon and resyncs the proxy,
+// which also cuts sessions whose credentials came or went.
+func (s *supervisor) updateSecrets(u SecretUpdate) error {
+	next := make(map[string]string, len(u.Values)+len(u.Keep))
+	s.valuesMu.Lock()
+	for _, k := range u.Keep {
+		if v, ok := s.values[k]; ok {
+			next[k] = v
+		}
+	}
+	for k, v := range u.Values {
+		next[k] = v
+	}
+	s.values = next
+	s.valuesMu.Unlock()
+	return s.reload()
 }
 
 func (s *supervisor) handler() http.Handler {
@@ -234,6 +280,18 @@ func (s *supervisor) handler() http.Handler {
 			return
 		}
 		if err := s.stop(r.Context()); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("PUT /secrets", func(w http.ResponseWriter, r *http.Request) {
+		var u SecretUpdate
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&u); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.updateSecrets(u); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}

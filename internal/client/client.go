@@ -163,3 +163,40 @@ func (c *Client) Exec(ctx context.Context, name string, spec proto.ExecSpec, use
 	}
 	return stream, nil
 }
+
+// --- secrets -------------------------------------------------------------
+
+func (c *Client) SecretsStatus(ctx context.Context) (api.SecretsStatus, error) {
+	var out api.SecretsStatus
+	return out, c.do(ctx, http.MethodGet, "/v1/secrets", nil, &out)
+}
+
+func (c *Client) InitSecrets(ctx context.Context, m api.UnlockMethod) error {
+	return c.do(ctx, http.MethodPost, "/v1/secrets/init", m, nil)
+}
+
+func (c *Client) UnlockSecrets(ctx context.Context, m api.UnlockMethod) error {
+	return c.do(ctx, http.MethodPost, "/v1/secrets/unlock", m, nil)
+}
+
+func (c *Client) LockSecrets(ctx context.Context) error {
+	return c.do(ctx, http.MethodPost, "/v1/secrets/lock", nil, nil)
+}
+
+func (c *Client) AddUnlockMethod(ctx context.Context, m api.UnlockMethod) error {
+	return c.do(ctx, http.MethodPost, "/v1/secrets/methods", m, nil)
+}
+
+func (c *Client) RemoveUnlockMethod(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/secrets/methods/"+url.PathEscape(id), nil, nil)
+}
+
+// SetSecret stores a secret's value. Values can be written but never read
+// back through the API.
+func (c *Client) SetSecret(ctx context.Context, name, value string) error {
+	return c.do(ctx, http.MethodPut, "/v1/secrets/"+url.PathEscape(name), api.SecretValue{Value: value}, nil)
+}
+
+func (c *Client) DeleteSecret(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/secrets/"+url.PathEscape(name), nil, nil)
+}

@@ -3,17 +3,19 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
 	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/creds"
 	"github.com/gmihovics/bulkhead/internal/store"
 )
 
 // grantCredentials adds names to sb.Credentials, adding each credential's
 // host to the allowlist so the grant is usable. Unknown names are errors.
-func grantCredentials(sb *store.Sandbox, cfg store.Config, names []string) (api.CredentialsResult, error) {
+// resolvable reports whether a credential's value is available now, to warn
+// about grants that will not inject anything yet.
+func grantCredentials(sb *store.Sandbox, cfg store.Config, names []string, resolvable func(store.CredentialRule) error) (api.CredentialsResult, error) {
 	var res api.CredentialsResult
 	seen := map[string]bool{}
 	for _, name := range names {
@@ -32,10 +34,10 @@ func grantCredentials(sb *store.Sandbox, cfg store.Config, names []string) (api.
 			sb.Policy.Allow = append(sb.Policy.Allow, rule.Host)
 			res.AddedHosts = append(res.AddedHosts, rule.Host)
 		}
-		if os.Getenv(rule.ValueEnv) == "" {
+		if err := resolvable(rule); err != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf(
-				"$%s is not set in the daemon's environment; requests to %s will be sent without %s until it is",
-				rule.ValueEnv, rule.Host, rule.Header))
+				"credential %s (%s) has no value yet: %v; requests to %s will be sent without %s until it does",
+				rule.Name, creds.Source(rule), err, rule.Host, rule.Header))
 		}
 	}
 	res.Granted = sb.Credentials
@@ -72,9 +74,10 @@ func (d *Daemon) Credentials() ([]api.CredentialInfo, error) {
 	}
 	out := make([]api.CredentialInfo, 0, len(cfg.Credentials))
 	for _, r := range cfg.Credentials {
+		_, err := d.resolve(r)
 		out = append(out, api.CredentialInfo{
-			Name: r.Name, Host: r.Host, Header: r.Header, ValueEnv: r.ValueEnv,
-			Available: os.Getenv(r.ValueEnv) != "",
+			Name: r.Name, Host: r.Host, Header: r.Header,
+			Source: creds.Source(r), Available: err == nil,
 		})
 	}
 	return out, nil
@@ -96,7 +99,7 @@ func (d *Daemon) UpdateCredentials(ctx context.Context, name string, change api.
 	if err := revokeCredentials(&sb, change.Revoke); err != nil {
 		return api.CredentialsResult{}, err
 	}
-	res, err := grantCredentials(&sb, cfg, change.Grant)
+	res, err := grantCredentials(&sb, cfg, change.Grant, d.resolvable)
 	if err != nil {
 		return api.CredentialsResult{}, err
 	}
@@ -108,5 +111,12 @@ func (d *Daemon) UpdateCredentials(ctx context.Context, name string, change api.
 	if res.Granted == nil {
 		res.Granted = []string{}
 	}
-	return res, d.reload(ctx, name)
+	// Delivers the new set of values; the supervisor drops revoked ones and
+	// resyncs its proxy.
+	return res, d.pushSecrets(ctx, name)
+}
+
+func (d *Daemon) resolvable(rule store.CredentialRule) error {
+	_, err := d.resolve(rule)
+	return err
 }

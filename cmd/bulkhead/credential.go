@@ -17,8 +17,9 @@ func credentialCmd() *cobra.Command {
 		Use:     "credential",
 		Aliases: []string{"cred"},
 		Short:   "Grant sandboxes access to host-held credentials",
-		Long: "Credentials are defined in config.json and their secrets live only in\n" +
-			"the daemon's environment. The egress proxy adds them to matching HTTPS\n" +
+		Long: "Credentials are defined in config.json; their values come from the\n" +
+			"encrypted secret store (bulkhead secret) or the daemon's environment.\n" +
+			"The egress proxy adds them to matching HTTPS\n" +
 			"requests; the sandbox itself never sees the secret. Sandboxes get no\n" +
 			"credentials unless granted, and changes apply immediately.",
 	}
@@ -60,13 +61,13 @@ func credentialLsCmd() *cobra.Command {
 				}
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tHOST\tHEADER\tSECRET")
+			fmt.Fprintln(tw, "NAME\tHOST\tHEADER\tVALUE FROM\tAVAILABLE")
 			for _, ci := range show {
-				secret := "$" + ci.ValueEnv
+				avail := "yes"
 				if !ci.Available {
-					secret += " (not set in daemon)"
+					avail = "no"
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", ci.Name, ci.Host, ci.Header, secret)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", ci.Name, ci.Host, ci.Header, ci.Source, avail)
 			}
 			return tw.Flush()
 		},
@@ -132,8 +133,8 @@ func warnUnavailable(cmd *cobra.Command, c *client.Client, granted []string) {
 	for _, ci := range all {
 		for _, g := range granted {
 			if ci.Name == g && !ci.Available {
-				fmt.Fprintf(os.Stderr, "warning: $%s is not set in the daemon's environment; requests to %s will be sent without %s until it is\n",
-					ci.ValueEnv, ci.Host, ci.Header)
+				fmt.Fprintf(os.Stderr, "warning: credential %s (%s) has no value yet; requests to %s will be sent without %s until it does\n",
+					ci.Name, ci.Source, ci.Host, ci.Header)
 			}
 		}
 	}

@@ -3,8 +3,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -85,6 +87,7 @@ func newRoot() *app {
 		runCmd(a),
 		policyCmd(),
 		credentialCmd(),
+		secretCmd(),
 		superviseCmd(),
 	)
 	return a
@@ -128,6 +131,28 @@ func daemonCmd() *cobra.Command {
 	return cmd
 }
 
+// readSecretsFD reads the credential values the daemon passes to a new
+// supervisor on an inherited pipe, then closes it.
+func readSecretsFD() (map[string]string, error) {
+	fd := os.Getenv(supervisor.SecretsFDEnv)
+	if fd == "" {
+		return nil, nil // started by hand: no credentials
+	}
+	os.Unsetenv(supervisor.SecretsFDEnv)
+	n, err := strconv.Atoi(fd)
+	if err != nil {
+		return nil, fmt.Errorf("%s=%q: %w", supervisor.SecretsFDEnv, fd, err)
+	}
+	syscall.CloseOnExec(n)
+	f := os.NewFile(uintptr(n), "secrets")
+	defer f.Close()
+	var values map[string]string
+	if err := json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&values); err != nil {
+		return nil, fmt.Errorf("read credential values from the daemon: %w", err)
+	}
+	return values, nil
+}
+
 // superviseCmd is started by the daemon, one per running sandbox.
 func superviseCmd() *cobra.Command {
 	var agentPath string
@@ -154,11 +179,15 @@ func superviseCmd() *cobra.Command {
 				ready = os.NewFile(uintptr(n), "ready")
 				os.Unsetenv(supervisor.ReadyFDEnv)
 			}
+			secretValues, err := readSecretsFD()
+			if err != nil {
+				return err
+			}
 			// SIGTERM shuts the guest down cleanly. The daemon starts us in
 			// our own session, so a Ctrl-C at its terminal does not reach us.
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			opts := supervisor.Options{Store: s, Name: args[0], AgentPath: agentPath, Log: log}
+			opts := supervisor.Options{Store: s, Name: args[0], AgentPath: agentPath, Log: log, Secrets: secretValues}
 			if ready != nil {
 				opts.Ready = ready
 			}

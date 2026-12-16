@@ -69,14 +69,11 @@ static OSStatus bh_delete(const char *service, const char *account) {
 import "C"
 
 import (
-	"errors"
 	"fmt"
 	"unsafe"
 )
 
 const keychainSupported = true
-
-var errKeychainItemNotFound = errors.New("keychain item not found")
 
 func keychainErr(op string, st C.OSStatus) error {
 	if st == C.errSecItemNotFound {

@@ -29,6 +29,10 @@ type KeySource interface {
 // KeyFile derives the KEK from a file of random bytes, for headless hosts:
 // a service manager supplies the file (systemd credentials can keep it
 // TPM-encrypted at rest; Kubernetes and Docker mount secrets as files).
+//
+// The file's path (never its contents) is recorded with the store, so a
+// restarted daemon can unlock without being told again. Path overrides it,
+// for when the file is mounted somewhere else.
 type KeyFile struct{ Path string }
 
 const minKeyFileBytes = 32
@@ -37,6 +41,7 @@ func (KeyFile) ID() string { return "keyfile" }
 
 type keyFileParams struct {
 	Salt []byte `json:"salt"`
+	Path string `json:"path,omitempty"`
 }
 
 func (k KeyFile) NewKey() ([]byte, []byte, error) {
@@ -48,7 +53,7 @@ func (k KeyFile) NewKey() ([]byte, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	params, err := marshalParams(keyFileParams{Salt: salt})
+	params, err := marshalParams(keyFileParams{Salt: salt, Path: k.Path})
 	return kek, params, err
 }
 
@@ -56,6 +61,9 @@ func (k KeyFile) Key(params []byte) ([]byte, error) {
 	var p keyFileParams
 	if err := unmarshalParams(params, &p); err != nil {
 		return nil, err
+	}
+	if k.Path == "" {
+		k.Path = p.Path
 	}
 	return k.derive(p.Salt)
 }
@@ -153,6 +161,8 @@ func (p Passphrase) derive(pp passphraseParams) []byte {
 type Keychain struct{}
 
 const keychainService = "dev.bulkhead.secret-store"
+
+var errKeychainItemNotFound = errors.New("keychain item not found")
 
 func (Keychain) ID() string { return "keychain" }
 

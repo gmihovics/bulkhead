@@ -51,6 +51,11 @@ type Proxy struct {
 	// need to trust a local upstream.
 	Transport *http.Transport
 
+	// tlsPorts are CONNECT ports whose tunnels must start with a TLS
+	// ClientHello naming the CONNECT host (see checkSNI).
+	tlsPorts     map[string]bool
+	helloTimeout time.Duration
+
 	mu       sync.Mutex
 	sessions map[*session]struct{}
 }
@@ -65,9 +70,11 @@ type session struct {
 
 func New(policy Policy, ca *CA, creds []Credential, log *slog.Logger) *Proxy {
 	p := &Proxy{
-		ca:       ca,
-		log:      log,
-		sessions: map[*session]struct{}{},
+		ca:           ca,
+		log:          log,
+		sessions:     map[*session]struct{}{},
+		tlsPorts:     map[string]bool{"443": true},
+		helloTimeout: defaultHelloTimeout,
 	}
 	p.policy.Store(&policy)
 	p.storeCredentials(creds)
@@ -264,6 +271,16 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		p.intercept(client, host, r.Host)
 		return
 	}
+	if p.tlsPorts[port] {
+		checked, err := checkSNI(client, host, p.helloTimeout)
+		if err != nil {
+			p.log.Warn("egress denied", "host", host, "reason", err.Error())
+			client.Close()
+			upstream.Close()
+			return
+		}
+		client = checked
+	}
 	p.log.Info("egress", "host", host, "mode", "tunnel")
 	netutil.Splice(client, upstream)
 }
@@ -295,8 +312,18 @@ func (p *Proxy) intercept(client net.Conn, host, target string) {
 		FlushInterval: -1,
 		ErrorHandler:  p.upstreamError,
 	}
+	// Requests inside an intercepted session must be for the CONNECT host,
+	// or a guest could front another site through a credentialed one.
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reqHost := hostOnly(r.Host); normalizeHost(reqHost) != normalizeHost(host) {
+			p.log.Warn("egress denied", "host", host, "reason", fmt.Sprintf("Host header %q does not match CONNECT host", reqHost))
+			http.Error(w, "bulkhead: Host header does not match the CONNECT host", http.StatusMisdirectedRequest)
+			return
+		}
+		rp.ServeHTTP(w, r)
+	})
 	srv := &http.Server{
-		Handler:           rp,
+		Handler:           handler,
 		ReadHeaderTimeout: 30 * time.Second,
 		ErrorLog:          slog.NewLogLogger(p.log.Handler(), slog.LevelDebug),
 	}
@@ -306,6 +333,14 @@ func (p *Proxy) intercept(client net.Conn, host, target string) {
 func (p *Proxy) upstreamError(w http.ResponseWriter, r *http.Request, err error) {
 	p.log.Warn("upstream error", "host", r.URL.Host, "err", err)
 	w.WriteHeader(http.StatusBadGateway)
+}
+
+// hostOnly strips an optional port from a Host header value.
+func hostOnly(hostport string) string {
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return h
+	}
+	return hostport
 }
 
 func hijack(w http.ResponseWriter) (net.Conn, error) {

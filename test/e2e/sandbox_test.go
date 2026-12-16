@@ -145,6 +145,24 @@ func TestSandbox(t *testing.T) {
 		}
 	})
 
+	t.Run("domain fronting is refused", func(t *testing.T) {
+		sclient := func(serverName string) string {
+			return sh(t, name, "echo | timeout 20 openssl s_client -brief -proxy 127.0.0.1:3128 "+
+				"-connect example.com:443 -servername "+serverName+" 2>&1").stdout
+		}
+		if out := sclient("example.com"); !strings.Contains(out, "CONNECTION ESTABLISHED") {
+			t.Fatalf("TLS to an allowed host with its own name should work:\n%s", out)
+		}
+		// CONNECT to an allowed host, but ask the server for another site.
+		if out := sclient("github.com"); strings.Contains(out, "CONNECTION ESTABLISHED") {
+			t.Errorf("TLS naming a non-allowlisted host through an allowed one must fail:\n%s", out)
+		}
+		log, _ := os.ReadFile(filepath.Join(home, "sandboxes", name, "proxy.log"))
+		if !strings.Contains(string(log), `TLS server name \"github.com\" does not match CONNECT host`) {
+			t.Errorf("proxy.log lacks the SNI denial:\n%s", tail(string(log), 10))
+		}
+	})
+
 	t.Run("credential injection", func(t *testing.T) {
 		if env := mustSh(t, name, "env"); strings.Contains(env, testSecret) {
 			t.Fatal("the real secret is visible in the guest environment")

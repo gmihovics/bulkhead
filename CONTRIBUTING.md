@@ -10,12 +10,16 @@ merged into it (often called GitHub flow or trunk-based development).
 - **All work happens on a branch from `main`:** `feature/<name>` for new work
   (features, refactors, docs, tests) and `bugfix/<name>` for fixes. Use short,
   lowercase, hyphenated names: `feature/sni-check`, `bugfix/exec-exit-code`.
-- **Never commit directly to `main`.** Merge with `--no-ff`, so each change
-  stays visible as a unit in history.
+- **Changes reach `main` only through pull requests.** `main` is protected:
+  both CI jobs must pass on a branch that is up to date with `main`, direct
+  pushes and force pushes are refused, and this applies to admins too. Merge
+  with a merge commit (not squash or rebase), so each change stays visible as
+  a unit in history.
 - **Keep branches small and short-lived.** Rebase on `main` if a branch falls
   behind before merging. Work that is not ready for users goes behind a flag
   rather than living on a long branch.
-- **Delete branches once merged.**
+- **Merged branches are deleted automatically** on GitHub; delete your local
+  copy.
 
 ### Day to day
 
@@ -23,13 +27,19 @@ merged into it (often called GitHub flow or trunk-based development).
 git switch main && git pull
 git switch -c feature/my-change
 # ... commit ...
-make vet test e2e
-git switch main && git pull
-git merge --no-ff feature/my-change
-git push origin main
-git branch -d feature/my-change
-git push origin --delete feature/my-change   # if it was pushed
+make vet test e2e                       # e2e is not run by CI
+git push -u origin feature/my-change
+gh pr create --title "Add SNI check" --body "Why and what changed."
+gh pr checks --watch                    # wait for CI
+gh pr merge --merge --delete-branch     # merge commit; switches you back to main
+git pull
 ```
+
+The repository uses SHA-256 object IDs, which `gh pr create --fill` cannot
+read yet; pass `--title` and `--body` instead.
+
+If `main` moved while your branch was open, update the branch first
+(`git rebase main` and force-push the branch, or `gh pr update-branch`).
 
 ### Releases
 
@@ -43,20 +53,20 @@ git tag -a v0.2.0 -m "Bulkhead 0.2.0"
 git push origin v0.2.0
 ```
 
-To patch an older release, branch from its tag, fix, tag the result, and
-merge the fix into `main` as well:
+To patch an older release, branch from its tag, fix and tag it there, then
+bring the fix into `main` through a pull request as usual:
 
 ```sh
 git switch -c bugfix/0.2.1 v0.2.0
 # ... fix, test ...
 git tag -a v0.2.1 -m "Bulkhead 0.2.1"
-git push origin v0.2.1
-git switch main && git merge --no-ff bugfix/0.2.1 && git push origin main
+git push origin v0.2.1 bugfix/0.2.1
+gh pr create --base main --head bugfix/0.2.1 --title "Fix ..." --body "..."
 ```
 
 ## Before merging
 
-Every merge into `main` must pass:
+Every merge into `main` must pass these locally; CI enforces the first two:
 
 ```sh
 make vet     # host, Linux and the e2e suite

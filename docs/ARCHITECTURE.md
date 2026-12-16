@@ -88,11 +88,15 @@ lost.
 
 ### Known gaps in the egress model
 
-- **Domain fronting.** Tunnelled TLS is checked against the CONNECT host
-  only. For allowed hosts behind shared CDNs, a guest could request another
-  site on the same CDN via SNI or the inner Host header. Mitigation: parse
-  the ClientHello and require SNI to match the CONNECT host (the inner Host
-  header stays opaque without interception).
+- **Domain fronting, partly mitigated.** Tunnels on port 443 must open with
+  a TLS ClientHello whose server name matches the CONNECT host (or has none,
+  as for IP connections); anything else, including no hello within 10 s, is
+  closed. Requests inside intercepted sessions must carry a matching `Host`
+  header (else 421). Remaining: a fronted `Host` header inside tunnelled TLS
+  is invisible without interception, and other ports are not inspected,
+  since server-first protocols such as SSH would stall waiting for the
+  client. Encrypted Client Hello would fail the check (its outer name is the
+  provider's), which is the safe direction.
 - **CA scope.** Guests trust the proxy CA for every name. Name constraints
   limiting it to credential hosts (a per-sandbox CA, since grants change at
   runtime) would contain a key compromise; worth doing before multi-tenant use.
@@ -173,7 +177,7 @@ Roughly in priority order for running this on cloud hosts:
    done. Remaining: interactive approve-on-deny prompts, and cutting
    in-flight plain-HTTP responses on revoke (only CONNECT streams are cut).
 7. **Secrets.** Per-sandbox grants are done. Remaining: pull secrets from a
-   secret manager instead of the daemon environment, and the SNI check and
+   secret manager instead of the daemon environment, and the
    name-constrained CA above.
 8. **Remote control plane.** TLS + authn on the API so the CLI can drive a
    fleet of hosts; scheduling sandboxes across them.

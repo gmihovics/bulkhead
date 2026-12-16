@@ -3,6 +3,8 @@
 package api
 
 import (
+	"time"
+
 	"github.com/gmihovics/bulkhead/internal/proxy"
 	"github.com/gmihovics/bulkhead/internal/store"
 )
@@ -48,14 +50,44 @@ type CredentialsResult struct {
 	Warnings   []string `json:"warnings,omitempty"`
 }
 
+// SecretsStatus describes the encrypted secret store. Values are never
+// returned by the API.
+type SecretsStatus struct {
+	Initialized       bool         `json:"initialized"`
+	Locked            bool         `json:"locked"`
+	Methods           []string     `json:"methods"` // keychain, keyfile, passphrase
+	KeychainSupported bool         `json:"keychainSupported"`
+	Secrets           []SecretInfo `json:"secrets"`
+}
+
+type SecretInfo struct {
+	Name      string    `json:"name"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	// UsedBy lists the credentials whose value is this secret.
+	UsedBy []string `json:"usedBy,omitempty"`
+}
+
+// UnlockMethod selects key sources for init, unlock and adding a method.
+type UnlockMethod struct {
+	Keychain   bool   `json:"keychain,omitempty"`
+	KeyFile    string `json:"keyFile,omitempty"` // absolute path, readable by the daemon
+	Passphrase string `json:"passphrase,omitempty"`
+}
+
+// SecretValue sets a secret. It is only ever sent to the daemon.
+type SecretValue struct {
+	Value string `json:"value"`
+}
+
 // CredentialInfo describes a configured credential. The secret itself is
 // never sent over the API.
 type CredentialInfo struct {
-	Name     string `json:"name"`
-	Host     string `json:"host"`
-	Header   string `json:"header"`
-	ValueEnv string `json:"valueEnv"`
-	// Available reports whether the daemon's environment holds the secret.
+	Name   string `json:"name"`
+	Host   string `json:"host"`
+	Header string `json:"header"`
+	// Source is where the value comes from: "secret NAME" or "env $VAR".
+	Source string `json:"source"`
+	// Available reports whether the daemon can resolve the value now.
 	Available bool `json:"available"`
 }
 

@@ -1,0 +1,308 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"slices"
+	"sync"
+
+	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/creds"
+	"github.com/gmihovics/bulkhead/internal/secrets"
+	"github.com/gmihovics/bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/supervisor"
+)
+
+// KeyFileEnv points the daemon at a key file for unlocking the secret store
+// on headless hosts, overriding the path recorded when the method was added.
+const KeyFileEnv = "BULKHEAD_KEY_FILE"
+
+// autoUnlock tries the unattended unlock methods the store has: the
+// keychain, then a key file. Passphrases need `bulkhead secret unlock`.
+func autoUnlock(st *secrets.Store, log *slog.Logger) {
+	methods, err := st.Methods()
+	if err != nil {
+		log.Error("secret store", "err", err)
+		return
+	}
+	if len(methods) == 0 {
+		return
+	}
+	var tried []error
+	for _, src := range []secrets.KeySource{secrets.Keychain{}, secrets.KeyFile{Path: os.Getenv(KeyFileEnv)}} {
+		if !slices.Contains(methods, src.ID()) {
+			continue
+		}
+		if err := st.Unlock(src); err != nil {
+			tried = append(tried, fmt.Errorf("%s: %w", src.ID(), err))
+			continue
+		}
+		log.Info("secret store unlocked", "method", src.ID())
+		return
+	}
+	log.Warn("secret store is locked; unlock it with `bulkhead secret unlock`", "methods", methods, "tried", errors.Join(tried...))
+}
+
+// resolve returns the header value for a credential, from the secret store
+// or the daemon's environment.
+func (d *Daemon) resolve(rule store.CredentialRule) (string, error) {
+	var raw string
+	switch {
+	case rule.Secret != "":
+		v, err := d.secrets.Get(rule.Secret)
+		if err != nil {
+			return "", err
+		}
+		raw = string(v)
+	default:
+		raw = os.Getenv(rule.ValueEnv)
+		if raw == "" {
+			return "", fmt.Errorf("$%s is not set in the daemon's environment", rule.ValueEnv)
+		}
+	}
+	return creds.HeaderValue(rule, raw), nil
+}
+
+// sandboxSecrets resolves the values for a sandbox's granted credentials.
+// While the secret store is locked, store-backed credentials are listed in
+// Keep so a running supervisor holds on to what it has: locking is
+// temporary. Anything else that cannot be resolved (a deleted secret, an
+// unset env var) is left out, so the supervisor drops it.
+func (d *Daemon) sandboxSecrets(sb store.Sandbox, cfg store.Config) supervisor.SecretUpdate {
+	u := supervisor.SecretUpdate{Values: map[string]string{}}
+	for _, rule := range creds.Granted(cfg, sb.Credentials) {
+		v, err := d.resolve(rule)
+		switch {
+		case err == nil:
+			u.Values[rule.Name] = v
+		case errors.Is(err, secrets.ErrLocked):
+			u.Keep = append(u.Keep, rule.Name)
+		}
+	}
+	return u
+}
+
+// pushSecrets sends a running sandbox its current credential values. A
+// stopped sandbox gets them when it starts.
+func (d *Daemon) pushSecrets(ctx context.Context, name string) error {
+	sb, err := d.store.GetSandbox(name)
+	if err != nil {
+		return err
+	}
+	cfg, err := d.store.LoadConfig()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	err = d.supervisor(name).PushSecrets(ctx, d.sandboxSecrets(sb, cfg))
+	if err == nil || errors.Is(err, supervisor.ErrNotRunning) {
+		return nil
+	}
+	return fmt.Errorf("saved, but not applied to the running sandbox %s: %w", name, err)
+}
+
+// pushAll pushes secrets to every running sandbox matching keep (all if nil).
+func (d *Daemon) pushAll(ctx context.Context, keep func(store.Sandbox, store.Config) bool) error {
+	sbs, err := d.store.ListSandboxes()
+	if err != nil {
+		return err
+	}
+	cfg, err := d.store.LoadConfig()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, sb := range sbs {
+		if keep != nil && !keep(sb, cfg) {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := d.pushSecrets(ctx, sb.Name); err != nil {
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// usesSecret reports whether a sandbox is granted a credential backed by
+// the named secret.
+func usesSecret(secret string) func(store.Sandbox, store.Config) bool {
+	return func(sb store.Sandbox, cfg store.Config) bool {
+		for _, r := range creds.Granted(cfg, sb.Credentials) {
+			if r.Secret == secret {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// --- API ---------------------------------------------------------------
+
+func (d *Daemon) SecretsStatus() (api.SecretsStatus, error) {
+	methods, err := d.secrets.Methods()
+	if err != nil {
+		return api.SecretsStatus{}, err
+	}
+	list, err := d.secrets.List()
+	if err != nil {
+		return api.SecretsStatus{}, err
+	}
+	cfg, err := d.store.LoadConfig()
+	if err != nil {
+		return api.SecretsStatus{}, err
+	}
+	st := api.SecretsStatus{
+		Initialized:       len(methods) > 0,
+		Locked:            d.secrets.Locked(),
+		Methods:           methods,
+		KeychainSupported: secrets.KeychainSupported(),
+		Secrets:           []api.SecretInfo{},
+	}
+	for _, s := range list {
+		info := api.SecretInfo{Name: s.Name, UpdatedAt: s.UpdatedAt}
+		for _, r := range cfg.Credentials {
+			if r.Secret == s.Name {
+				info.UsedBy = append(info.UsedBy, r.Name)
+			}
+		}
+		st.Secrets = append(st.Secrets, info)
+	}
+	return st, nil
+}
+
+// keySources turns an API request into key sources.
+func keySources(m api.UnlockMethod) ([]secrets.KeySource, error) {
+	var out []secrets.KeySource
+	if m.Keychain {
+		if !secrets.KeychainSupported() {
+			return nil, fmt.Errorf("%w: the keychain is only available on macOS", ErrInvalid)
+		}
+		out = append(out, secrets.Keychain{})
+	}
+	if m.KeyFile != "" {
+		out = append(out, secrets.KeyFile{Path: m.KeyFile})
+	}
+	if m.Passphrase != "" {
+		out = append(out, secrets.Passphrase{Value: []byte(m.Passphrase)})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: choose at least one unlock method (keychain, key file or passphrase)", ErrInvalid)
+	}
+	return out, nil
+}
+
+func (d *Daemon) InitSecrets(m api.UnlockMethod) error {
+	srcs, err := keySources(m)
+	if err != nil {
+		return err
+	}
+	if err := d.secrets.Init(srcs...); err != nil {
+		return secretsErr(err)
+	}
+	d.log.Info("secret store initialized")
+	return nil
+}
+
+func (d *Daemon) AddUnlockMethod(m api.UnlockMethod) error {
+	srcs, err := keySources(m)
+	if err != nil {
+		return err
+	}
+	for _, src := range srcs {
+		if err := d.secrets.AddMethod(src); err != nil {
+			return secretsErr(err)
+		}
+		d.log.Info("secret store unlock method added", "method", src.ID())
+	}
+	return nil
+}
+
+func (d *Daemon) RemoveUnlockMethod(id string) error {
+	if err := d.secrets.RemoveMethod(id); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	d.log.Info("secret store unlock method removed", "method", id)
+	return nil
+}
+
+func (d *Daemon) UnlockSecrets(ctx context.Context, m api.UnlockMethod) error {
+	srcs, err := keySources(m)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, src := range srcs {
+		if err := d.secrets.Unlock(src); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		d.log.Info("secret store unlocked", "method", src.ID())
+		// Running sandboxes may have been waiting for these values.
+		return d.pushAll(ctx, nil)
+	}
+	return secretsErr(errors.Join(errs...))
+}
+
+func (d *Daemon) LockSecrets() {
+	d.secrets.Lock()
+	d.log.Info("secret store locked")
+}
+
+func (d *Daemon) SetSecret(ctx context.Context, name string, value []byte) error {
+	if len(value) == 0 {
+		return fmt.Errorf("%w: empty secret value", ErrInvalid)
+	}
+	if ok, err := d.secrets.Initialized(); err != nil {
+		return err
+	} else if !ok {
+		return secretsErr(secrets.ErrNotInitialized)
+	}
+	if err := d.secrets.Set(name, value); err != nil {
+		return secretsErr(err)
+	}
+	d.log.Info("secret set", "name", name)
+	return d.pushAll(ctx, usesSecret(name))
+}
+
+func (d *Daemon) DeleteSecret(ctx context.Context, name string) error {
+	if err := d.secrets.Delete(name); err != nil {
+		return secretsErr(err)
+	}
+	d.log.Info("secret deleted", "name", name)
+	return d.pushAll(ctx, usesSecret(name))
+}
+
+// Errors the API maps to statuses.
+var (
+	ErrLocked = errors.New("secret store is locked")
+)
+
+func secretsErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, secrets.ErrLocked):
+		return fmt.Errorf("%w: unlock it with `bulkhead secret unlock`", ErrLocked)
+	case errors.Is(err, secrets.ErrNotFound):
+		return fmt.Errorf("%w: %v", store.ErrNotFound, err)
+	case errors.Is(err, secrets.ErrNotInitialized):
+		return fmt.Errorf("%w: secret store is not set up; run `bulkhead secret init`", ErrInvalid)
+	case errors.Is(err, secrets.ErrInitialized), errors.Is(err, secrets.ErrWrongKey):
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	default:
+		return err
+	}
+}

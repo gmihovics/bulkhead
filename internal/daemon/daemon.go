@@ -24,6 +24,7 @@ import (
 	"github.com/gmihovics/bulkhead/internal/netutil"
 	"github.com/gmihovics/bulkhead/internal/proto"
 	"github.com/gmihovics/bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/secrets"
 	"github.com/gmihovics/bulkhead/internal/store"
 	"github.com/gmihovics/bulkhead/internal/supervisor"
 )
@@ -48,6 +49,7 @@ type Daemon struct {
 	log       *slog.Logger
 	agentPath string // linux bulkhead-agent for the guest architecture
 	exe       string // this binary, run as `bulkhead supervise`
+	secrets   *secrets.Store
 
 	// mu serializes read-modify-write of stored sandboxes.
 	mu sync.Mutex
@@ -75,7 +77,13 @@ func New(s *store.Store, log *slog.Logger, agentPath string) (*Daemon, error) {
 		return nil, err
 	}
 	pruneInitramfs(s.InitramfsDir(), log)
+	secretStore, err := secrets.Open(s.SecretsPath())
+	if err != nil {
+		return nil, fmt.Errorf("open secret store: %w", err)
+	}
+	autoUnlock(secretStore, log)
 	return &Daemon{
+		secrets:   secretStore,
 		store:     s,
 		log:       log,
 		agentPath: agentPath,
@@ -195,7 +203,7 @@ func (d *Daemon) Create(ctx context.Context, req api.CreateRequest) (store.Sandb
 	if len(grants) == 0 && req.UseImageCredentials {
 		grants = img.Credentials
 	}
-	if _, err := grantCredentials(&sb, cfg, grants); err != nil {
+	if _, err := grantCredentials(&sb, cfg, grants, d.resolvable); err != nil {
 		return store.Sandbox{}, err
 	}
 	dir := d.store.SandboxDir(sb.Name)
@@ -240,14 +248,25 @@ func (d *Daemon) Start(ctx context.Context, name string) error {
 		return nil // a supervisor already owns it
 	}
 
+	sb, err := d.store.GetSandbox(name)
+	if err != nil {
+		return err
+	}
+	cfg, err := d.store.LoadConfig()
+	if err != nil {
+		return err
+	}
+	secretValues := d.sandboxSecrets(sb, cfg).Values
 	d.log.Info("starting sandbox", "name", name)
 	err = supervisor.Spawn(ctx, supervisor.SpawnOptions{
 		Exe:       d.exe,
 		Home:      d.store.Root,
 		Name:      name,
 		AgentPath: d.agentPath,
-		Env:       os.Environ(), // supervisors resolve credential secrets from it
-		LogPath:   d.store.SupervisorLog(name),
+		// Only this sandbox's granted credentials, over a pipe. The
+		// supervisor's environment is scrubbed (see supervisor.Spawn).
+		Secrets: secretValues,
+		LogPath: d.store.SupervisorLog(name),
 	})
 	if err != nil {
 		return err

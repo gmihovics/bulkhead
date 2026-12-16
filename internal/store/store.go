@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/gmihovics/bulkhead/internal/proxy"
+	"github.com/gmihovics/bulkhead/internal/secrets"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -86,10 +87,13 @@ type Config struct {
 // CredentialRule is a named secret the proxy can inject. Sandboxes receive
 // none by default; each must be granted the rules it may use by name.
 type CredentialRule struct {
-	Name     string `json:"name"`
-	Host     string `json:"host"` // exact host; wildcards are refused for secrets
-	Header   string `json:"header"`
-	ValueEnv string `json:"valueEnv"` // daemon environment variable holding the secret
+	Name   string `json:"name"`
+	Host   string `json:"host"` // exact host; wildcards are refused for secrets
+	Header string `json:"header"`
+	// The secret comes from exactly one of Secret (the encrypted store, see
+	// `bulkhead secret`) or ValueEnv (the daemon's environment).
+	Secret   string `json:"secret,omitempty"`
+	ValueEnv string `json:"valueEnv,omitempty"`
 	// Format wraps the value, e.g. "Bearer %s". Defaults to "%s".
 	Format string `json:"format,omitempty"`
 	// GuestEnv is set for processes in sandboxes granted this credential, so
@@ -152,8 +156,15 @@ func (c *Config) validate() error {
 		if r.Header == "" || strings.ContainsAny(r.Header, " :\r\n") {
 			return fmt.Errorf("credential %q: invalid header name %q", r.Name, r.Header)
 		}
-		if r.ValueEnv == "" {
-			return fmt.Errorf("credential %q: valueEnv is required", r.Name)
+		switch {
+		case r.Secret != "" && r.ValueEnv != "":
+			return fmt.Errorf("credential %q: set either secret or valueEnv, not both", r.Name)
+		case r.Secret == "" && r.ValueEnv == "":
+			return fmt.Errorf("credential %q: needs a secret (from `bulkhead secret set`) or a valueEnv", r.Name)
+		case r.Secret != "":
+			if err := secrets.ValidName(r.Secret); err != nil {
+				return fmt.Errorf("credential %q: %w", r.Name, err)
+			}
 		}
 		if r.Format != "" && strings.Count(r.Format, "%s") != 1 {
 			return fmt.Errorf("credential %q: format must contain exactly one %%s", r.Name)
@@ -212,6 +223,9 @@ type Sandbox struct {
 func (sb Sandbox) RootfsPath(s *Store) string {
 	return filepath.Join(s.SandboxDir(sb.Name), "rootfs.ext4")
 }
+
+// SecretsPath is the encrypted secret store.
+func (s *Store) SecretsPath() string { return filepath.Join(s.Root, "secrets.db") }
 
 // SupervisorSocket is the control socket of a sandbox's supervisor. It lives
 // under run/ with a hashed name because unix socket paths are limited to

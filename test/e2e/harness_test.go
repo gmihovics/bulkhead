@@ -41,6 +41,11 @@ import (
 // testSecret is injected by the host proxy; it must never appear in a guest.
 const testSecret = "e2e-secret-only-on-host"
 
+// unrelatedEnv is set on the daemon only to check it is not passed on.
+const unrelatedEnv = "BULKHEAD_E2E_UNRELATED"
+
+func secretsKeyFile() string { return filepath.Join(home, "e2e-secrets.key") }
+
 var (
 	cliBin    string
 	home      string
@@ -84,6 +89,12 @@ func setup() error {
 		return err
 	}
 	testStore = s
+	// Each run starts with a fresh secret store (and its key file).
+	for _, f := range []string{s.SecretsPath(), s.SecretsPath() + "-wal", s.SecretsPath() + "-shm", secretsKeyFile()} {
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
 	if err := installKernel(s, userHome); err != nil {
 		return err
 	}
@@ -158,8 +169,14 @@ func writeConfig(s *store.Store, userHome string) error {
 			Name:     "httpbin",
 			Host:     "httpbin.org",
 			Header:   "x-api-key",
-			ValueEnv: "MICROBULKHEAD_E2E_SECRET",
+			ValueEnv: "BULKHEAD_E2E_SECRET",
 			GuestEnv: map[string]string{"E2E_API_KEY": "placeholder"},
+		}, {
+			Name:     "httpbin-store",
+			Host:     "httpbin.org",
+			Header:   "x-api-key",
+			Secret:   "e2e-httpbin",
+			GuestEnv: map[string]string{"E2E_STORE_KEY": "placeholder"},
 		}},
 		GuestTrustedCAs: cas,
 	}
@@ -218,7 +235,8 @@ func startDaemon(s *store.Store) (*daemonProc, error) {
 		return nil, err
 	}
 	cmd := exec.Command(cliBin, "daemon", "--debug")
-	cmd.Env = append(os.Environ(), "BULKHEAD_HOME="+s.Root, "MICROBULKHEAD_E2E_SECRET="+testSecret)
+	cmd.Env = append(os.Environ(), "BULKHEAD_HOME="+s.Root, "BULKHEAD_E2E_SECRET="+testSecret,
+		unrelatedEnv+"=must-not-reach-supervisors")
 	cmd.Stdout, cmd.Stderr = logf, logf
 	if err := cmd.Start(); err != nil {
 		logf.Close()
@@ -306,6 +324,16 @@ func cli(t *testing.T, stdin string, args ...string) result {
 		t.Fatalf("bulkhead %s: %v", strings.Join(args, " "), err)
 	}
 	return r
+}
+
+// mustCLIIn runs the CLI with stdin and fails the test on a non-zero exit.
+func mustCLIIn(t *testing.T, stdin string, args ...string) string {
+	t.Helper()
+	r := cli(t, stdin, args...)
+	if r.code != 0 {
+		t.Fatalf("bulkhead %s: %s", strings.Join(args, " "), r)
+	}
+	return r.stdout
 }
 
 // mustCLI runs the CLI and fails the test on a non-zero exit.

@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,8 +24,27 @@ import (
 // ErrNotRunning means no supervisor answers on the socket.
 var ErrNotRunning = errors.New("no supervisor running")
 
-// ReadyFDEnv tells `bulkhead supervise` which inherited fd to report readiness on.
-const ReadyFDEnv = "BULKHEAD_READY_FD"
+// ReadyFDEnv tells `bulkhead supervise` which inherited fd to report
+// readiness on; SecretsFDEnv which one carries its initial credential
+// values (JSON, then EOF).
+const (
+	ReadyFDEnv   = "BULKHEAD_READY_FD"
+	SecretsFDEnv = "BULKHEAD_SECRETS_FD"
+)
+
+// inheritedEnv are the only variables a supervisor gets from its parent.
+// Everything else, in particular every credential secret, stays behind.
+var inheritedEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"}
+
+func supervisorEnv(home string) []string {
+	env := []string{"BULKHEAD_HOME=" + home, ReadyFDEnv + "=3", SecretsFDEnv + "=4"}
+	for _, k := range inheritedEnv {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
 
 // Client talks to one sandbox's supervisor.
 type Client struct {
@@ -106,6 +126,31 @@ func (c *Client) Reload(ctx context.Context) error {
 	return c.do(ctx, http.MethodPost, "/reload", nil)
 }
 
+// PushSecrets replaces the supervisor's credential values.
+func (c *Client) PushSecrets(ctx context.Context, u SecretUpdate) error {
+	body, err := json.Marshal(u)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://supervisor/secrets", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if errors.Is(err, ErrNotRunning) {
+			return ErrNotRunning
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return decodeError(resp)
+	}
+	return nil
+}
+
 // DialExec opens an exec session and returns the raw stream; the caller
 // sends the ExecSpec. useImageCommand runs the image's command when the
 // spec has no argv.
@@ -153,9 +198,11 @@ type SpawnOptions struct {
 	Home      string // BULKHEAD_HOME
 	Name      string
 	AgentPath string
-	Env       []string // environment, including credential secrets
-	LogPath   string
-	Timeout   time.Duration
+	// Secrets are the sandbox's credential values, by credential name. They
+	// reach the supervisor over a pipe, never its environment or arguments.
+	Secrets map[string]string
+	LogPath string
+	Timeout time.Duration
 }
 
 // Spawn starts a detached supervisor and waits for it to report that the
@@ -172,17 +219,29 @@ func Spawn(ctx context.Context, o SpawnOptions) error {
 		readyW.Close()
 		return err
 	}
+	secretsR, secretsW, err := os.Pipe()
+	if err != nil {
+		readyW.Close()
+		logf.Close()
+		return err
+	}
 	cmd := exec.Command(o.Exe, "supervise", o.Name, "--agent", o.AgentPath)
-	cmd.Env = append(append([]string{}, o.Env...), "BULKHEAD_HOME="+o.Home, ReadyFDEnv+"=3")
+	cmd.Env = supervisorEnv(o.Home)
 	cmd.Stdout, cmd.Stderr = logf, logf
-	cmd.ExtraFiles = []*os.File{readyW} // fd 3
+	cmd.ExtraFiles = []*os.File{readyW, secretsR} // fds 3 and 4
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	err = cmd.Start()
-	readyW.Close() // the child holds the only write end now
+	readyW.Close() // the child holds the only copies now
+	secretsR.Close()
 	logf.Close()
 	if err != nil {
+		secretsW.Close()
 		return fmt.Errorf("start supervisor: %w", err)
 	}
+	go func() {
+		json.NewEncoder(secretsW).Encode(o.Secrets)
+		secretsW.Close()
+	}()
 	go cmd.Wait() // reap it if we outlive it
 
 	type result struct {

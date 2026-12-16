@@ -5,7 +5,6 @@ package creds
 
 import (
 	"fmt"
-	"os"
 	"slices"
 
 	"github.com/gmihovics/bulkhead/internal/proxy"
@@ -24,29 +23,46 @@ func Granted(cfg store.Config, granted []string) []store.CredentialRule {
 	return out
 }
 
-// ProxyCredentials resolves rules into injectable headers. Secrets are read
-// from this process's environment at request time.
-func ProxyCredentials(rules []store.CredentialRule) []proxy.Credential {
+// Lookup returns the header value to inject for a credential, by name.
+// The daemon resolves values (from the secret store or its environment) and
+// delivers them to each supervisor; supervisors look them up here.
+type Lookup func(credential string) (string, bool)
+
+// ProxyCredentials turns rules into injectable headers whose values come
+// from lookup at request time, so rotations apply without rebuilding.
+func ProxyCredentials(rules []store.CredentialRule, lookup Lookup) []proxy.Credential {
 	out := make([]proxy.Credential, 0, len(rules))
 	for _, rule := range rules {
-		format := rule.Format
-		if format == "" {
-			format = "%s"
-		}
-		envName := rule.ValueEnv
+		name := rule.Name
 		out = append(out, proxy.Credential{
 			Host:   rule.Host,
 			Header: rule.Header,
 			Value: func() (string, error) {
-				v := os.Getenv(envName)
-				if v == "" {
-					return "", fmt.Errorf("$%s is not set in the daemon environment", envName)
+				v, ok := lookup(name)
+				if !ok {
+					return "", fmt.Errorf("no value for credential %q: its secret is missing, the store is locked, or its env var is unset", name)
 				}
-				return fmt.Sprintf(format, v), nil
+				return v, nil
 			},
 		})
 	}
 	return out
+}
+
+// HeaderValue applies a rule's format to a raw secret.
+func HeaderValue(rule store.CredentialRule, raw string) string {
+	if rule.Format == "" {
+		return raw
+	}
+	return fmt.Sprintf(rule.Format, raw)
+}
+
+// Source describes where a rule's secret comes from, for display.
+func Source(rule store.CredentialRule) string {
+	if rule.Secret != "" {
+		return "secret " + rule.Secret
+	}
+	return "env $" + rule.ValueEnv
 }
 
 // GuestEnv is the placeholder environment for granted credentials, in a

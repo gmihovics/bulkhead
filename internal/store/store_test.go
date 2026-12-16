@@ -34,14 +34,16 @@ func TestLoadConfigCredentials(t *testing.T) {
 
 func TestLoadConfigRejectsBadCredentials(t *testing.T) {
 	cases := map[string]struct{ rule, want string }{
-		"unnamed":    {`{"host":"a.com","header":"h","valueEnv":"V"}`, `needs a "name"`},
-		"bad name":   {`{"name":"Bad Name","host":"a.com","header":"h","valueEnv":"V"}`, "invalid name"},
-		"wildcard":   {`{"name":"x","host":"*.a.com","header":"h","valueEnv":"V"}`, "must be exact"},
-		"url host":   {`{"name":"x","host":"https://a.com","header":"h","valueEnv":"V"}`, "invalid host"},
-		"bad header": {`{"name":"x","host":"a.com","header":"x: y","valueEnv":"V"}`, "invalid header"},
-		"no env":     {`{"name":"x","host":"a.com","header":"h"}`, "valueEnv is required"},
-		"bad format": {`{"name":"x","host":"a.com","header":"h","valueEnv":"V","format":"Bearer"}`, "exactly one %s"},
-		"duplicate":  {`{"name":"x","host":"a.com","header":"h","valueEnv":"V"},{"name":"x","host":"b.com","header":"h","valueEnv":"V"}`, "defined twice"},
+		"unnamed":     {`{"host":"a.com","header":"h","valueEnv":"V"}`, `needs a "name"`},
+		"bad name":    {`{"name":"Bad Name","host":"a.com","header":"h","valueEnv":"V"}`, "invalid name"},
+		"wildcard":    {`{"name":"x","host":"*.a.com","header":"h","valueEnv":"V"}`, "must be exact"},
+		"url host":    {`{"name":"x","host":"https://a.com","header":"h","valueEnv":"V"}`, "invalid host"},
+		"bad header":  {`{"name":"x","host":"a.com","header":"x: y","valueEnv":"V"}`, "invalid header"},
+		"no source":   {`{"name":"x","host":"a.com","header":"h"}`, "needs a secret"},
+		"two sources": {`{"name":"x","host":"a.com","header":"h","valueEnv":"V","secret":"s"}`, "not both"},
+		"bad secret":  {`{"name":"x","host":"a.com","header":"h","secret":"Bad Name"}`, "invalid secret name"},
+		"bad format":  {`{"name":"x","host":"a.com","header":"h","valueEnv":"V","format":"Bearer"}`, "exactly one %s"},
+		"duplicate":   {`{"name":"x","host":"a.com","header":"h","valueEnv":"V"},{"name":"x","host":"b.com","header":"h","valueEnv":"V"}`, "defined twice"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

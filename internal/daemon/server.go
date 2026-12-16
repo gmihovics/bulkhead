@@ -28,6 +28,13 @@ func (d *Daemon) Serve(ctx context.Context, socketPath string) error {
 		return err
 	}
 	srv := &http.Server{Handler: d.Handler()}
+	// Sandboxes kept running while no daemon was up; give them current
+	// credential values (the environment or store may have changed).
+	go func() {
+		if err := d.pushAll(ctx, nil); err != nil {
+			d.log.Warn("could not refresh credentials of running sandboxes", "err", err)
+		}
+	}()
 	go func() { <-ctx.Done(); srv.Close() }()
 	d.log.Info("listening", "socket", socketPath)
 	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
@@ -66,6 +73,45 @@ func (d *Daemon) Handler() http.Handler {
 		reply(w, nil, d.Remove(r.Context(), r.PathValue("name"), force))
 	})
 	mux.HandleFunc("POST /v1/sandboxes/{name}/exec", d.handleExec)
+	mux.HandleFunc("GET /v1/secrets", func(w http.ResponseWriter, r *http.Request) {
+		st, err := d.SecretsStatus()
+		reply(w, st, err)
+	})
+	mux.HandleFunc("POST /v1/secrets/init", func(w http.ResponseWriter, r *http.Request) {
+		var m api.UnlockMethod
+		if decode(w, r, &m) {
+			reply(w, nil, d.InitSecrets(m))
+		}
+	})
+	mux.HandleFunc("POST /v1/secrets/unlock", func(w http.ResponseWriter, r *http.Request) {
+		var m api.UnlockMethod
+		if decode(w, r, &m) {
+			reply(w, nil, d.UnlockSecrets(r.Context(), m))
+		}
+	})
+	mux.HandleFunc("POST /v1/secrets/lock", func(w http.ResponseWriter, r *http.Request) {
+		d.LockSecrets()
+		reply(w, nil, nil)
+	})
+	mux.HandleFunc("POST /v1/secrets/methods", func(w http.ResponseWriter, r *http.Request) {
+		var m api.UnlockMethod
+		if decode(w, r, &m) {
+			reply(w, nil, d.AddUnlockMethod(m))
+		}
+	})
+	mux.HandleFunc("DELETE /v1/secrets/methods/{id}", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, nil, d.RemoveUnlockMethod(r.PathValue("id")))
+	})
+	// Values go in, never out: there is no GET for a secret's value.
+	mux.HandleFunc("PUT /v1/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
+		var v api.SecretValue
+		if decode(w, r, &v) {
+			reply(w, nil, d.SetSecret(r.Context(), r.PathValue("name"), []byte(v.Value)))
+		}
+	})
+	mux.HandleFunc("DELETE /v1/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, nil, d.DeleteSecret(r.Context(), r.PathValue("name")))
+	})
 	mux.HandleFunc("GET /v1/credentials", func(w http.ResponseWriter, r *http.Request) {
 		list, err := d.Credentials()
 		reply(w, list, err)
@@ -138,11 +184,22 @@ func statusFor(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, ErrInvalid):
 		return http.StatusBadRequest
+	case errors.Is(err, ErrLocked):
+		return http.StatusLocked
 	case errors.Is(err, ErrExists), errors.Is(err, ErrNotRunning), errors.Is(err, ErrRunning):
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
 	}
+}
+
+// decode reads a JSON body, answering 400 itself when it cannot.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return false
+	}
+	return true
 }
 
 func writeError(w http.ResponseWriter, status int, err error) {

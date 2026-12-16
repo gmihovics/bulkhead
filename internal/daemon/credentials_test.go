@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -16,11 +17,19 @@ var testCfg = store.Config{Credentials: []store.CredentialRule{
 	{Name: "github", Host: "api.github.com", Header: "Authorization", ValueEnv: "BULKHEAD_TEST_SET_G", Format: "Bearer %s"},
 }}
 
+// envResolvable treats a credential as available when its env var is set.
+func envResolvable(r store.CredentialRule) error {
+	if os.Getenv(r.ValueEnv) == "" {
+		return errors.New("unset")
+	}
+	return nil
+}
+
 func TestGrantCredentials(t *testing.T) {
 	t.Setenv("BULKHEAD_TEST_SET_G", "token")
 	sb := store.Sandbox{Name: "s", Policy: proxy.Policy{Allow: []string{"*.github.com"}}}
 
-	res, err := grantCredentials(&sb, testCfg, []string{"anthropic", "github", "anthropic"})
+	res, err := grantCredentials(&sb, testCfg, []string{"anthropic", "github", "anthropic"}, envResolvable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +44,7 @@ func TestGrantCredentials(t *testing.T) {
 		t.Errorf("warnings = %v, want one for the unset secret", res.Warnings)
 	}
 
-	if _, err := grantCredentials(&sb, testCfg, []string{"nope"}); !errors.Is(err, ErrInvalid) ||
+	if _, err := grantCredentials(&sb, testCfg, []string{"nope"}, envResolvable); !errors.Is(err, ErrInvalid) ||
 		!strings.Contains(err.Error(), "anthropic, github") {
 		t.Errorf("unknown credential: %v (should list configured names)", err)
 	}

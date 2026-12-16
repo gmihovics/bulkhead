@@ -29,11 +29,14 @@ git switch -c feature/my-change
 # ... commit ...
 make vet test e2e                       # e2e is not run by CI
 git push -u origin feature/my-change
-gh pr create --fill
+gh pr create --title "Add SNI check" --body "Why and what changed."
 gh pr checks --watch                    # wait for CI
 gh pr merge --merge --delete-branch     # merge commit; switches you back to main
 git pull
 ```
+
+The repository uses SHA-256 object IDs, which `gh pr create --fill` cannot
+read yet; pass `--title` and `--body` instead.
 
 If `main` moved while your branch was open, update the branch first
 (`git rebase main` and force-push the branch, or `gh pr update-branch`).
@@ -58,7 +61,7 @@ git switch -c bugfix/0.2.1 v0.2.0
 # ... fix, test ...
 git tag -a v0.2.1 -m "Bulkhead 0.2.1"
 git push origin v0.2.1 bugfix/0.2.1
-gh pr create --fill --base main --head bugfix/0.2.1
+gh pr create --base main --head bugfix/0.2.1 --title "Fix ..." --body "..."
 ```
 
 ## Before merging

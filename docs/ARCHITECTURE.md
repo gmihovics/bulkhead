@@ -109,7 +109,16 @@ lost.
   AES-256-GCM under a random data key, with the secret's name as associated
   data so ciphertexts cannot be swapped between rows. The data key is stored
   only wrapped by unlock methods: a random key in the macOS Keychain
-  (this-device-only), a key file (HKDF), or a passphrase (Argon2id).
+  (this-device-only), a key file (HKDF), a passphrase (Argon2id), or a
+  recovery key (160 random bits + checksum, HKDF).
+- **Method changes need the recovery key.** The API is write-only for
+  values, but adding an unlock method would let anything that can reach the
+  daemon decrypt a copy of the store offline. So adding, replacing or
+  removing a method must present the current recovery key (verified by
+  unwrapping, without changing lock state). Stores created without one keep
+  their init methods. The recovery key is generated client-side, shown once
+  (or written to a file or stdout the caller names), and only passes through
+  the daemon to be wrapped; it is never logged or stored in the clear.
 - **Resolution.** Only the daemon unlocks the store and reads the
   environment. It resolves the values of a sandbox's granted credentials
   (formatted into header values) and nothing else.

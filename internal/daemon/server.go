@@ -94,13 +94,10 @@ func (d *Daemon) Handler() http.Handler {
 		reply(w, nil, nil)
 	})
 	mux.HandleFunc("POST /v1/secrets/methods", func(w http.ResponseWriter, r *http.Request) {
-		var m api.UnlockMethod
+		var m api.MethodChange
 		if decode(w, r, &m) {
-			reply(w, nil, d.AddUnlockMethod(m))
+			reply(w, nil, d.ChangeUnlockMethods(m))
 		}
-	})
-	mux.HandleFunc("DELETE /v1/secrets/methods/{id}", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, nil, d.RemoveUnlockMethod(r.PathValue("id")))
 	})
 	// Values go in, never out: there is no GET for a secret's value.
 	mux.HandleFunc("PUT /v1/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +183,8 @@ func statusFor(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, ErrLocked):
 		return http.StatusLocked
+	case errors.Is(err, ErrForbidden):
+		return http.StatusForbidden
 	case errors.Is(err, ErrExists), errors.Is(err, ErrNotRunning), errors.Is(err, ErrRunning):
 		return http.StatusConflict
 	default:

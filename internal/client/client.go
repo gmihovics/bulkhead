@@ -183,12 +183,10 @@ func (c *Client) LockSecrets(ctx context.Context) error {
 	return c.do(ctx, http.MethodPost, "/v1/secrets/lock", nil, nil)
 }
 
-func (c *Client) AddUnlockMethod(ctx context.Context, m api.UnlockMethod) error {
+// ChangeUnlockMethods adds, replaces or removes unlock methods, proving the
+// current recovery key.
+func (c *Client) ChangeUnlockMethods(ctx context.Context, m api.MethodChange) error {
 	return c.do(ctx, http.MethodPost, "/v1/secrets/methods", m, nil)
-}
-
-func (c *Client) RemoveUnlockMethod(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/v1/secrets/methods/"+url.PathEscape(id), nil, nil)
 }
 
 // SetSecret stores a secret's value. Values can be written but never read

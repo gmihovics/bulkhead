@@ -94,6 +94,8 @@ func TestRequestChecks(t *testing.T) {
 		status int
 	}{
 		{"allowed route", call{method: "GET", path: "/api/v1/sandboxes"}, 200},
+		{"credential create", call{method: "POST", path: "/api/v1/credentials"}, 200},
+		{"credential delete", call{method: "DELETE", path: "/api/v1/credentials/x"}, 200},
 		{"localhost host", call{method: "GET", path: "/api/v1/sandboxes", host: "localhost:7400"}, 200},
 		{"same origin", call{method: "POST", path: "/api/v1/secrets/lock", origin: "http://127.0.0.1:7400"}, 200},
 		{"rebinding host", call{method: "GET", path: "/api/v1/sandboxes", host: "evil.example:7400"}, 421},

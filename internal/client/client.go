@@ -136,6 +136,23 @@ func (c *Client) Credentials(ctx context.Context) ([]api.CredentialInfo, error) 
 	return out, c.do(ctx, http.MethodGet, "/v1/credentials", nil, &out)
 }
 
+func (c *Client) CreateCredential(ctx context.Context, spec api.CredentialSpec) (api.CredentialResult, error) {
+	var out api.CredentialResult
+	return out, c.do(ctx, http.MethodPost, "/v1/credentials", spec, &out)
+}
+
+func (c *Client) ReplaceCredential(ctx context.Context, name string, spec api.CredentialSpec) (api.CredentialResult, error) {
+	var out api.CredentialResult
+	return out, c.do(ctx, http.MethodPut, "/v1/credentials/"+url.PathEscape(name), spec, &out)
+}
+
+// DeleteCredential removes a credential; force revokes it from sandboxes
+// granted it first.
+func (c *Client) DeleteCredential(ctx context.Context, name string, force bool) (api.CredentialResult, error) {
+	var out api.CredentialResult
+	return out, c.do(ctx, http.MethodDelete, fmt.Sprintf("/v1/credentials/%s?force=%t", url.PathEscape(name), force), nil, &out)
+}
+
 func (c *Client) UpdateCredentials(ctx context.Context, name string, change api.CredentialChange) (api.CredentialsResult, error) {
 	var out api.CredentialsResult
 	return out, c.do(ctx, http.MethodPatch, "/v1/sandboxes/"+url.PathEscape(name)+"/credentials", change, &out)

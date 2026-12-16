@@ -58,6 +58,9 @@ var Routes = []string{
 	"PUT /v1/secrets/{name}",
 	"DELETE /v1/secrets/{name}",
 	"GET /v1/credentials",
+	"POST /v1/credentials",
+	"PUT /v1/credentials/{name}",
+	"DELETE /v1/credentials/{name}",
 }
 
 // contentSecurityPolicy allows only this server's scripts and connections.

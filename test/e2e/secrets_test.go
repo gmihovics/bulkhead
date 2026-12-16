@@ -264,3 +264,53 @@ func readRecoveryKey(t *testing.T, path string) string {
 	}
 	return k
 }
+
+// Credentials managed through the CLI (and so the API): live edits reach
+// running sandboxes, a credential cannot redirect a secret, and deleting
+// one that is in use needs --force.
+func TestCredentialManagement(t *testing.T) {
+	if strings.Contains(mustCLI(t, "secret", "ls"), "not set up") {
+		mustCLI(t, "secret", "init", "--key-file", secretsKeyFile(), "--no-recovery-key")
+	}
+	t.Cleanup(func() {
+		cli(t, "", "credential", "rm", "--force", "e2e-cm")
+		cli(t, "", "credential", "rm", "--force", "e2e-evil")
+		cli(t, "", "secret", "rm", "e2e-cm-secret")
+	})
+
+	out := mustCLI(t, "credential", "add", "e2e-cm", "--host", "httpbin.org", "--header", "x-api-key", "--secret", "e2e-cm-secret")
+	if !strings.Contains(out, "not available yet") {
+		t.Errorf("a credential whose secret is not set should say so:\n%s", out)
+	}
+	if out := mustCLIIn(t, "cm-1\n", "secret", "set", "e2e-cm-secret"); !strings.Contains(out, "sent only to httpbin.org") {
+		t.Errorf("a new secret should take the hosts of the credential naming it:\n%s", out)
+	}
+	name := sandbox(t, "", "--credential", "e2e-cm")
+	waitForKey(t, name, "cm-1")
+
+	// Edits apply to the running sandbox.
+	mustCLI(t, "credential", "edit", "e2e-cm", "--format", "K %s")
+	waitForKey(t, name, "K cm-1")
+
+	// Pointing a new credential at another host does not move the secret.
+	out = mustCLI(t, "credential", "add", "e2e-evil", "--host", "postman-echo.com", "--header", "x-api-key", "--secret", "e2e-cm-secret")
+	if !strings.Contains(out, "may only be sent to httpbin.org") {
+		t.Errorf("redirecting credential should be unavailable, with the reason:\n%s", out)
+	}
+	// Env-backed credentials stay in config.json.
+	if r := cli(t, "", "credential", "edit", "httpbin", "--host", "postman-echo.com"); r.code == 0 || !strings.Contains(r.stderr, "config.json") {
+		t.Errorf("editing an env credential must be refused: %s", r)
+	}
+
+	// Deleting one in use needs --force, which revokes it at once.
+	if r := cli(t, "", "credential", "rm", "e2e-cm"); r.code == 0 || !strings.Contains(r.stderr, name) {
+		t.Errorf("deleting a granted credential must be refused, naming the sandbox: %s", r)
+	}
+	if out := mustCLI(t, "credential", "rm", "--force", "e2e-cm"); !strings.Contains(out, "revoked from "+name) {
+		t.Errorf("forced delete: %s", out)
+	}
+	waitForKey(t, name, "")
+	if out := mustCLI(t, "credential", "ls", name); !strings.Contains(out, "has no credentials") {
+		t.Errorf("grants after forced delete:\n%s", out)
+	}
+}

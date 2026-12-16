@@ -26,13 +26,19 @@ import (
 	"github.com/gmihovics/bulkhead/internal/secrets"
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound    = errors.New("not found")
+	ErrInvalidName = errors.New("invalid name")
+)
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
 
+// ValidName reports whether name can name a sandbox or image. Names become
+// directory names, so every lookup checks them: one from a URL could
+// otherwise contain "../".
 func ValidName(name string) error {
 	if !nameRE.MatchString(name) {
-		return fmt.Errorf("invalid name %q: use lowercase letters, digits, '.', '_' or '-'", name)
+		return fmt.Errorf("%w %q: use lowercase letters, digits, '.', '_' or '-'", ErrInvalidName, name)
 	}
 	return nil
 }
@@ -192,11 +198,17 @@ type Image struct {
 func (i Image) RootfsPath(s *Store) string { return filepath.Join(s.ImageDir(i.Name), "rootfs.ext4") }
 
 func (s *Store) SaveImage(img Image) error {
+	if err := ValidName(img.Name); err != nil {
+		return err
+	}
 	return writeJSON(filepath.Join(s.ImageDir(img.Name), "image.json"), img)
 }
 
 func (s *Store) GetImage(name string) (Image, error) {
 	var img Image
+	if err := ValidName(name); err != nil {
+		return img, err
+	}
 	err := readJSON(filepath.Join(s.ImageDir(name), "image.json"), &img)
 	if errors.Is(err, os.ErrNotExist) {
 		return img, fmt.Errorf("image %q: %w", name, ErrNotFound)
@@ -259,11 +271,17 @@ func (s *Store) ProxyLogPath(name string) string {
 }
 
 func (s *Store) SaveSandbox(sb Sandbox) error {
+	if err := ValidName(sb.Name); err != nil {
+		return err
+	}
 	return writeJSON(filepath.Join(s.SandboxDir(sb.Name), "sandbox.json"), sb)
 }
 
 func (s *Store) GetSandbox(name string) (Sandbox, error) {
 	var sb Sandbox
+	if err := ValidName(name); err != nil {
+		return sb, err
+	}
 	err := readJSON(filepath.Join(s.SandboxDir(name), "sandbox.json"), &sb)
 	if errors.Is(err, os.ErrNotExist) {
 		return sb, fmt.Errorf("sandbox %q: %w", name, ErrNotFound)
@@ -276,6 +294,9 @@ func (s *Store) ListSandboxes() ([]Sandbox, error) {
 }
 
 func (s *Store) DeleteSandbox(name string) error {
+	if err := ValidName(name); err != nil {
+		return err
+	}
 	return os.RemoveAll(s.SandboxDir(name))
 }
 

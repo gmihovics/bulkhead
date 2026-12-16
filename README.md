@@ -220,6 +220,9 @@ or IP addresses; URLs and ports are rejected. Changes persist across
 restarts. Even for allowed hosts, connections to loopback, private, link-local
 and cloud metadata addresses (`169.254.169.254`) are refused unless
 `--allow-private`.
+HTTPS tunnels on port 443 must also name the allowed host in their TLS
+handshake, so a guest cannot use an allowed host to reach another site on
+the same CDN.
 
 ### Credentials
 
@@ -336,9 +339,11 @@ Linux; override with `BULKHEAD_HOME`):
   guest yet; macOS is the tested platform.
 - **Secrets are read when a sandbox starts.** A sandbox keeps the secrets
   the daemon had at that moment; restart the sandbox after changing one.
-- **Egress checks the CONNECT hostname.** For allowed hosts behind shared
-  CDNs, a guest could reach another site on the same CDN (domain fronting).
-  Checking TLS SNI is planned.
+- **Domain fronting is only partly blocked.** On port 443 the proxy refuses
+  tunnels whose TLS server name differs from the CONNECT host, and on
+  credentialed hosts it refuses requests whose `Host` header does. It cannot
+  see a fronted `Host` header inside tunnelled TLS, and other ports are not
+  inspected (server-first protocols such as SSH would stall).
 - **Guests trust the proxy CA for every name.** Keep `~/.bulkhead/ca`
   private; restricting the CA to credential hosts is planned.
 - **No resource quotas yet** beyond CPU and memory. Disk size is set per

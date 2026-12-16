@@ -299,14 +299,34 @@ more **unlock methods**:
 | `--key-file PATH` | headless hosts; a service manager supplies the file | automatically at daemon start (`BULKHEAD_KEY_FILE` overrides the recorded path) |
 | `--passphrase` | hosts you unlock by hand | `bulkhead secret unlock` |
 
+`secret init` also creates a **recovery key**: 160 random bits, shown once,
+and confirmed by typing back its last group before anything is saved. Keep
+it in a password manager. It opens the store if the everyday method is lost
+(a reset keychain, a lost key file) or on a new machine, and it is
+**required to change unlock methods**. Anything that can reach the daemon
+could otherwise add a method it knows and decrypt a copy of `secrets.db`
+elsewhere. With `--no-recovery-key`, the methods chosen at init are fixed.
+
 ```sh
-bulkhead secret init --keychain --passphrase   # two ways in: one is a backup
+bulkhead secret init                           # macOS: Keychain + recovery key
 bulkhead secret set NAME                       # prompt; or pipe it in, or --from-env VAR
 bulkhead secret ls                             # names, last update, which credentials use them
 bulkhead secret rm NAME
-bulkhead secret lock | unlock
-bulkhead secret add-method --passphrase | remove-method keychain
+bulkhead secret lock | unlock [--recovery-key]
+bulkhead secret add-method --keychain          # these three prompt for the recovery key
+bulkhead secret remove-method passphrase
+bulkhead secret rotate-recovery-key
 ```
+
+Moving to a new machine: copy `~/.bulkhead/secrets.db` (and `config.json`),
+then `bulkhead secret unlock --recovery-key` and `bulkhead secret add-method
+--keychain` there.
+
+The recovery key is never logged or stored where it could be shown again.
+Without a terminal (scripts, provisioning), `secret init` refuses unless you
+say where the key goes: `--recovery-key-out FILE` (a new 0600 file to move
+into a vault) or `--recovery-key-out -` (stdout, to pipe into one), or
+`--no-recovery-key`.
 
 Values can be written but never read back through the CLI or API. Changes
 apply to running sandboxes immediately: a rotated value is used by the next

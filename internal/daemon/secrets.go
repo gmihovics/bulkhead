@@ -198,8 +198,11 @@ func keySources(m api.UnlockMethod) ([]secrets.KeySource, error) {
 	if m.Passphrase != "" {
 		out = append(out, secrets.Passphrase{Value: []byte(m.Passphrase)})
 	}
+	if m.RecoveryKey != "" {
+		out = append(out, secrets.RecoveryKey{Value: m.RecoveryKey})
+	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("%w: choose at least one unlock method (keychain, key file or passphrase)", ErrInvalid)
+		return nil, fmt.Errorf("%w: choose at least one unlock method (keychain, key file, passphrase or recovery key)", ErrInvalid)
 	}
 	return out, nil
 }
@@ -216,25 +219,56 @@ func (d *Daemon) InitSecrets(m api.UnlockMethod) error {
 	return nil
 }
 
-func (d *Daemon) AddUnlockMethod(m api.UnlockMethod) error {
-	srcs, err := keySources(m)
-	if err != nil {
+// ChangeUnlockMethods adds, replaces or removes unlock methods. Anything
+// that can reach the daemon could otherwise add a method it knows and then
+// decrypt a copy of the store offline, defeating write-only secrets; so a
+// change must prove the current recovery key, and stores without one keep
+// the methods chosen at init.
+func (d *Daemon) ChangeUnlockMethods(m api.MethodChange) error {
+	recovery := secrets.RecoveryKey{}.ID()
+	if ok, err := d.secrets.HasMethod(recovery); err != nil {
 		return err
+	} else if !ok {
+		return fmt.Errorf("%w: this store has no recovery key, so its unlock methods cannot change after init", ErrForbidden)
 	}
-	for _, src := range srcs {
+	if m.RecoveryKey == "" {
+		return fmt.Errorf("%w: changing unlock methods requires the recovery key", ErrForbidden)
+	}
+	proof := secrets.RecoveryKey{Value: m.RecoveryKey}
+	if err := d.secrets.Verify(proof); err != nil {
+		if errors.Is(err, secrets.ErrRecoveryKeyChecksum) || errors.Is(err, secrets.ErrRecoveryKeyMalformed) {
+			return fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		return fmt.Errorf("%w: the recovery key does not unlock this store", ErrForbidden)
+	}
+	if d.secrets.Locked() { // wrapping needs the data key
+		if err := d.secrets.Unlock(proof); err != nil {
+			return secretsErr(err)
+		}
+	}
+
+	var adds []secrets.KeySource
+	if m.Add != (api.UnlockMethod{}) {
+		var err error
+		if adds, err = keySources(m.Add); err != nil {
+			return err
+		}
+	}
+	if len(adds) == 0 && m.Remove == "" {
+		return fmt.Errorf("%w: nothing to change", ErrInvalid)
+	}
+	for _, src := range adds {
 		if err := d.secrets.AddMethod(src); err != nil {
 			return secretsErr(err)
 		}
-		d.log.Info("secret store unlock method added", "method", src.ID())
+		d.log.Info("secret store unlock method set", "method", src.ID())
 	}
-	return nil
-}
-
-func (d *Daemon) RemoveUnlockMethod(id string) error {
-	if err := d.secrets.RemoveMethod(id); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	if m.Remove != "" {
+		if err := d.secrets.RemoveMethod(m.Remove); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		d.log.Info("secret store unlock method removed", "method", m.Remove)
 	}
-	d.log.Info("secret store unlock method removed", "method", id)
 	return nil
 }
 
@@ -287,7 +321,8 @@ func (d *Daemon) DeleteSecret(ctx context.Context, name string) error {
 
 // Errors the API maps to statuses.
 var (
-	ErrLocked = errors.New("secret store is locked")
+	ErrLocked    = errors.New("secret store is locked")
+	ErrForbidden = errors.New("not allowed")
 )
 
 func secretsErr(err error) error {
@@ -300,7 +335,8 @@ func secretsErr(err error) error {
 		return fmt.Errorf("%w: %v", store.ErrNotFound, err)
 	case errors.Is(err, secrets.ErrNotInitialized):
 		return fmt.Errorf("%w: secret store is not set up; run `bulkhead secret init`", ErrInvalid)
-	case errors.Is(err, secrets.ErrInitialized), errors.Is(err, secrets.ErrWrongKey):
+	case errors.Is(err, secrets.ErrInitialized), errors.Is(err, secrets.ErrWrongKey),
+		errors.Is(err, secrets.ErrRecoveryKeyMalformed), errors.Is(err, secrets.ErrRecoveryKeyChecksum):
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	default:
 		return err

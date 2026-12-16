@@ -30,10 +30,14 @@ func secretCmd() *cobra.Command {
 			"sandboxes granted that credential receive its value, and only inside\n" +
 			"the host-side proxy, never the sandbox itself.\n\n" +
 			"The store is unlocked by the macOS Keychain, a key file (headless\n" +
-			"hosts; set " + "BULKHEAD_KEY_FILE" + " or record its path at init), or a passphrase.",
+			"hosts; set " + "BULKHEAD_KEY_FILE" + " or record its path at init), or a passphrase.\n" +
+			"A recovery key, created at init and shown once, opens the store if the\n" +
+			"everyday method is lost or on a new machine, and is required to change\n" +
+			"unlock methods later.",
 	}
 	cmd.AddCommand(secretLsCmd(), secretSetCmd(), secretRmCmd(), secretInitCmd(),
-		secretUnlockCmd(), secretLockCmd(), secretAddMethodCmd(), secretRemoveMethodCmd())
+		secretUnlockCmd(), secretLockCmd(), secretRotateRecoveryKeyCmd(),
+		secretAddMethodCmd(), secretRemoveMethodCmd())
 	return cmd
 }
 
@@ -89,8 +93,10 @@ func (f *methodFlags) method(newPassphrase bool) (api.UnlockMethod, error) {
 
 func (f *methodFlags) any() bool { return f.keychain || f.keyFile != "" || f.passphrase }
 
-// readSecretInput reads a value without echo when stdin is a terminal;
-// otherwise it reads all of stdin, dropping one trailing newline.
+var stdinLines = bufio.NewReader(os.Stdin)
+
+// readSecretInput prompts for one value without echo on a terminal; from a
+// pipe it reads one line, so several prompts can be answered in order.
 func readSecretInput(prompt string) (string, error) {
 	fd := int(os.Stdin.Fd())
 	if term.IsTerminal(fd) {
@@ -99,23 +105,113 @@ func readSecretInput(prompt string) (string, error) {
 		fmt.Fprintln(os.Stderr)
 		return string(b), err
 	}
-	b, err := io.ReadAll(bufio.NewReader(io.LimitReader(os.Stdin, 1<<20)))
+	line, err := stdinLines.ReadString('\n')
+	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
+		return "", fmt.Errorf("read %s from stdin: %w", strings.TrimSuffix(prompt, ": "), err)
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+// readSecretValue reads a secret's value: a prompt on a terminal, or all of
+// stdin (values may span lines, like certificates).
+func readSecretValue(prompt string) (string, error) {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		return readSecretInput(prompt)
+	}
+	b, err := io.ReadAll(io.LimitReader(stdinLines, 1<<20))
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r"), nil
 }
 
+func interactive() bool {
+	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+}
+
+// newRecoveryKey generates a recovery key and gets it to the user before
+// anything is changed: shown on a terminal and confirmed by typing back its
+// last group, or written where out says (a new 0600 file, or "-" for
+// stdout, for piping into a vault). It returns a finish function to call
+// once the change succeeded, and never writes the key to a log.
+func newRecoveryKey(out string) (key string, finish func(ok bool) error, err error) {
+	key, err = secrets.GenerateRecoveryKey()
+	if err != nil {
+		return "", nil, err
+	}
+	switch {
+	case out == "-":
+		return key, func(ok bool) error {
+			if ok {
+				fmt.Println(key)
+			}
+			return nil
+		}, nil
+	case out != "":
+		f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return "", nil, fmt.Errorf("recovery key file: %w", err)
+		}
+		return key, func(ok bool) error {
+			if !ok {
+				f.Close()
+				return os.Remove(out)
+			}
+			if _, err := fmt.Fprintln(f, key); err != nil {
+				f.Close()
+				return err
+			}
+			if err := f.Close(); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "recovery key written to %s; move it into a password manager or vault and delete the file\n", out)
+			return nil
+		}, nil
+	case !interactive():
+		return "", nil, errors.New("no terminal to show the recovery key on: pass --recovery-key-out FILE (or - for stdout), or --no-recovery-key")
+	}
+	groups := strings.Split(key, "-")
+	fmt.Fprintf(os.Stderr, "\nRecovery key (shown once; it is not stored anywhere it can be shown again):\n\n    %s\n\n", key)
+	fmt.Fprintln(os.Stderr, "It opens this secret store if the everyday unlock method is lost or on a new")
+	fmt.Fprintln(os.Stderr, "machine, and is required to change unlock methods. Save it in a password")
+	fmt.Fprintln(os.Stderr, "manager now, then clear this terminal's scrollback.")
+	for tries := 0; ; tries++ {
+		typed, err := readSecretInput("\nType its last group to confirm you saved it: ")
+		if err != nil {
+			return "", nil, err
+		}
+		if strings.EqualFold(strings.TrimSpace(typed), groups[len(groups)-1]) {
+			break
+		}
+		if tries == 2 {
+			return "", nil, errors.New("not confirmed; nothing was changed")
+		}
+		fmt.Fprintln(os.Stderr, "that does not match the last group")
+	}
+	return key, func(bool) error { return nil }, nil
+}
+
+// recoveryProof prompts for the current recovery key.
+func recoveryProof() (string, error) {
+	return readSecretInput("Current recovery key: ")
+}
+
 func secretInitCmd() *cobra.Command {
 	var f methodFlags
+	var noRecoveryKey bool
+	var recoveryOut string
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Set up the secret store and how it unlocks",
-		Long: "Set up the secret store. Choose one or more unlock methods; more than\n" +
-			"one gives a backup way in. On macOS the default is the Keychain.",
-		Example: "  bulkhead secret init                          # macOS: Keychain\n" +
-			"  bulkhead secret init --keychain --passphrase   # with a backup passphrase\n" +
-			"  bulkhead secret init --key-file /etc/bulkhead/key   # headless host",
+		Long: "Set up the secret store. Choose how it unlocks day to day; on macOS the\n" +
+			"default is the Keychain. A recovery key is also created, shown once and\n" +
+			"confirmed before anything is saved; it is required to change unlock\n" +
+			"methods later. With --no-recovery-key the methods are fixed for good.\n\n" +
+			"Without a terminal (scripts, provisioning), say where the key goes:\n" +
+			"--recovery-key-out FILE writes a new 0600 file, and - writes it to\n" +
+			"stdout to pipe into a vault. It is never written to a log.",
+		Example: "  bulkhead secret init                          # macOS: Keychain + recovery key\n" +
+			"  bulkhead secret init --key-file /etc/bulkhead/key --recovery-key-out - | vault kv put secret/bulkhead recovery=-",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c, err := newClient()
@@ -128,31 +224,40 @@ func secretInitCmd() *cobra.Command {
 				}
 				f.keychain = true
 			}
-			m, err := f.method(true)
-			if err != nil {
-				return err
-			}
-			if err := c.InitSecrets(cmd.Context(), m); err != nil {
-				return err
-			}
-			fmt.Println("secret store initialized and unlocked")
-			adviseBackup(cmd.Context(), c)
-			return nil
+			return runInit(cmd.Context(), c, &f, noRecoveryKey, recoveryOut)
 		},
 	}
 	f.register(cmd)
+	cmd.Flags().BoolVar(&noRecoveryKey, "no-recovery-key", false, "no recovery key; unlock methods can then never change")
+	cmd.Flags().StringVar(&recoveryOut, "recovery-key-out", "", "write the recovery key to a new 0600 FILE, or - for stdout")
+	cmd.MarkFlagsMutuallyExclusive("no-recovery-key", "recovery-key-out")
 	return cmd
 }
 
-// adviseBackup suggests a second unlock method when there is only one,
-// since losing it (a keychain reset, a lost key file) loses every secret.
-func adviseBackup(ctx context.Context, c *client.Client) {
-	st, err := c.SecretsStatus(ctx)
-	if err != nil || len(st.Methods) != 1 {
-		return
+func runInit(ctx context.Context, c *client.Client, f *methodFlags, noRecoveryKey bool, recoveryOut string) error {
+	m, err := f.method(true)
+	if err != nil {
+		return err
 	}
-	fmt.Fprintf(os.Stderr, "note: %s is the only way to unlock the store; add a backup with\n"+
-		"  bulkhead secret add-method --passphrase\n", st.Methods[0])
+	finish := func(bool) error { return nil }
+	if !noRecoveryKey {
+		if m.RecoveryKey, finish, err = newRecoveryKey(recoveryOut); err != nil {
+			return err
+		}
+	}
+	if err := c.InitSecrets(ctx, m); err != nil {
+		finish(false)
+		return err
+	}
+	if err := finish(true); err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "secret store initialized and unlocked")
+	if noRecoveryKey {
+		fmt.Fprintln(os.Stderr, "note: without a recovery key, these unlock methods can never change, and\n"+
+			"losing them loses every secret")
+	}
+	return nil
 }
 
 func secretSetCmd() *cobra.Command {
@@ -179,14 +284,15 @@ func secretSetCmd() *cobra.Command {
 				return err
 			}
 			if !st.Initialized {
-				if !st.KeychainSupported {
-					return errors.New("the secret store is not set up; run: bulkhead secret init --key-file PATH (or --passphrase)")
+				// First use on a Mac at a terminal: set the store up as
+				// `secret init` would (Keychain + a confirmed recovery key).
+				if !st.KeychainSupported || !interactive() {
+					return errors.New("the secret store is not set up; run: bulkhead secret init")
 				}
-				if err := c.InitSecrets(ctx, api.UnlockMethod{Keychain: true}); err != nil {
+				fmt.Fprintln(os.Stderr, "Setting up the secret store, unlocked by your macOS Keychain.")
+				if err := runInit(ctx, c, &methodFlags{keychain: true}, false, ""); err != nil {
 					return fmt.Errorf("set up the secret store: %w", err)
 				}
-				fmt.Fprintln(os.Stderr, "set up the secret store, unlocked by your macOS Keychain")
-				adviseBackup(ctx, c)
 			}
 
 			var value string
@@ -196,7 +302,7 @@ func secretSetCmd() *cobra.Command {
 					return fmt.Errorf("$%s is not set", fromEnv)
 				}
 				value = v
-			} else if value, err = readSecretInput("Value for " + name + ": "); err != nil {
+			} else if value, err = readSecretValue("Value for " + name + ": "); err != nil {
 				return err
 			}
 			if value == "" {
@@ -290,6 +396,7 @@ func secretLsCmd() *cobra.Command {
 
 func secretUnlockCmd() *cobra.Command {
 	var keyFile string
+	var recoveryKey bool
 	cmd := &cobra.Command{
 		Use:   "unlock",
 		Short: "Unlock the store with a passphrase or key file",
@@ -301,10 +408,16 @@ func secretUnlockCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			f := methodFlags{keyFile: keyFile, passphrase: keyFile == ""}
-			m, err := f.method(false)
-			if err != nil {
-				return err
+			var m api.UnlockMethod
+			if recoveryKey {
+				if m.RecoveryKey, err = readSecretInput("Recovery key: "); err != nil {
+					return err
+				}
+			} else {
+				f := methodFlags{keyFile: keyFile, passphrase: keyFile == ""}
+				if m, err = f.method(false); err != nil {
+					return err
+				}
 			}
 			if err := c.UnlockSecrets(cmd.Context(), m); err != nil {
 				return err
@@ -314,6 +427,8 @@ func secretUnlockCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&keyFile, "key-file", "", "unlock with this key file instead of a passphrase")
+	cmd.Flags().BoolVar(&recoveryKey, "recovery-key", false, "unlock with the recovery key (prompts)")
+	cmd.MarkFlagsMutuallyExclusive("key-file", "recovery-key")
 	return cmd
 }
 
@@ -336,12 +451,51 @@ func secretLockCmd() *cobra.Command {
 	}
 }
 
+func secretRotateRecoveryKeyCmd() *cobra.Command {
+	var recoveryOut string
+	cmd := &cobra.Command{
+		Use:   "rotate-recovery-key",
+		Short: "Replace the recovery key (requires the current one)",
+		Long: "Replace the recovery key: prove the current one, then a new one is shown\n" +
+			"once and confirmed. The old key stops working.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			proof, err := recoveryProof()
+			if err != nil {
+				return err
+			}
+			key, finish, err := newRecoveryKey(recoveryOut)
+			if err != nil {
+				return err
+			}
+			err = c.ChangeUnlockMethods(cmd.Context(), api.MethodChange{RecoveryKey: proof, Add: api.UnlockMethod{RecoveryKey: key}})
+			if ferr := finish(err == nil); err == nil {
+				err = ferr
+			}
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(os.Stderr, "recovery key replaced; the old one no longer works")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&recoveryOut, "recovery-key-out", "", "write the new key to a new 0600 FILE, or - for stdout")
+	return cmd
+}
+
 func secretAddMethodCmd() *cobra.Command {
 	var f methodFlags
 	cmd := &cobra.Command{
-		Use:     "add-method",
-		Short:   "Add a way to unlock the store (the store must be unlocked)",
-		Example: "  bulkhead secret add-method --passphrase",
+		Use:   "add-method",
+		Short: "Add or replace an unlock method (requires the recovery key)",
+		Long: "Add or replace a way to unlock the store, for example this machine's\n" +
+			"Keychain after moving the store to a new Mac. Proving the recovery key is\n" +
+			"required, so access to this machine alone cannot add a way in.",
+		Example: "  bulkhead secret add-method --keychain",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !f.any() {
@@ -351,14 +505,18 @@ func secretAddMethodCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			proof, err := recoveryProof()
+			if err != nil {
+				return err
+			}
 			m, err := f.method(true)
 			if err != nil {
 				return err
 			}
-			if err := c.AddUnlockMethod(cmd.Context(), m); err != nil {
+			if err := c.ChangeUnlockMethods(cmd.Context(), api.MethodChange{RecoveryKey: proof, Add: m}); err != nil {
 				return err
 			}
-			fmt.Println("unlock method added")
+			fmt.Fprintln(os.Stderr, "unlock method set")
 			return nil
 		},
 	}
@@ -368,18 +526,28 @@ func secretAddMethodCmd() *cobra.Command {
 
 func secretRemoveMethodCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "remove-method keychain|keyfile|passphrase",
-		Short: "Remove a way to unlock the store (not the last one)",
-		Args:  cobra.ExactArgs(1),
+		Use:   "remove-method keychain|keyfile|passphrase|recovery-key",
+		Short: "Remove an unlock method (requires the recovery key)",
+		Long: "Remove an unlock method, proving the recovery key. The last method cannot\n" +
+			"be removed. Removing the recovery key itself fixes the remaining methods\n" +
+			"for good.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := newClient()
 			if err != nil {
 				return err
 			}
-			if err := c.RemoveUnlockMethod(cmd.Context(), args[0]); err != nil {
+			proof, err := recoveryProof()
+			if err != nil {
 				return err
 			}
-			fmt.Printf("removed the %s unlock method\n", args[0])
+			if err := c.ChangeUnlockMethods(cmd.Context(), api.MethodChange{RecoveryKey: proof, Remove: args[0]}); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "removed the %s unlock method\n", args[0])
+			if args[0] == (secrets.RecoveryKey{}).ID() {
+				fmt.Fprintln(os.Stderr, "note: without a recovery key, the remaining unlock methods can never change")
+			}
 			return nil
 		},
 	}

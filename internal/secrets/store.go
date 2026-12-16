@@ -230,30 +230,56 @@ func (s *Store) wrap(src KeySource, dek []byte) error {
 
 // Unlock unwraps the data key with src.
 func (s *Store) Unlock(src KeySource) error {
-	var params, nonce, wrapped []byte
-	err := s.db.QueryRow(`SELECT params, nonce, wrapped FROM keys WHERE source = ?`, src.ID()).
-		Scan(&params, &nonce, &wrapped)
-	if errors.Is(err, sql.ErrNoRows) {
-		if ok, _ := s.Initialized(); !ok {
-			return ErrNotInitialized
-		}
-		return fmt.Errorf("the store has no %s unlock method", src.ID())
-	}
+	dek, err := s.unwrap(src)
 	if err != nil {
 		return err
-	}
-	kek, err := src.Key(params)
-	if err != nil {
-		return err
-	}
-	dek, err := open(kek, nonce, wrapped, []byte("bulkhead dek "+src.ID()))
-	if err != nil {
-		return ErrWrongKey
 	}
 	s.mu.Lock()
 	s.dek = dek
 	s.mu.Unlock()
 	return nil
+}
+
+// HasMethod reports whether the store can be unlocked by the source id.
+func (s *Store) HasMethod(id string) (bool, error) {
+	rows, err := s.db.Query(`SELECT 1 FROM keys WHERE source = ?`, id)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	return rows.Next(), rows.Err()
+}
+
+func (s *Store) unwrap(src KeySource) ([]byte, error) {
+	var params, nonce, wrapped []byte
+	err := s.db.QueryRow(`SELECT params, nonce, wrapped FROM keys WHERE source = ?`, src.ID()).
+		Scan(&params, &nonce, &wrapped)
+	if errors.Is(err, sql.ErrNoRows) {
+		if ok, _ := s.Initialized(); !ok {
+			return nil, ErrNotInitialized
+		}
+		return nil, fmt.Errorf("the store has no %s unlock method", src.ID())
+	}
+	if err != nil {
+		return nil, err
+	}
+	kek, err := src.Key(params)
+	if err != nil {
+		return nil, err
+	}
+	dek, err := open(kek, nonce, wrapped, []byte("bulkhead dek "+src.ID()))
+	if err != nil {
+		return nil, ErrWrongKey
+	}
+	return dek, nil
+}
+
+// Verify checks that src unlocks the store, without changing whether it is
+// locked. It proves possession of a key, for example the recovery key
+// before unlock methods may change.
+func (s *Store) Verify(src KeySource) error {
+	_, err := s.unwrap(src)
+	return err
 }
 
 // Lock forgets the data key.

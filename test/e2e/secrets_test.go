@@ -4,11 +4,16 @@ package e2e
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gmihovics/bulkhead/internal/secrets"
 )
 
 // injectedKey returns the x-api-key httpbin.org received from the sandbox.
@@ -48,7 +53,16 @@ func waitForKey(t *testing.T, name, want string) {
 }
 
 func TestSecretStoreCredential(t *testing.T) {
-	mustCLI(t, "secret", "init", "--key-file", secretsKeyFile())
+	// Without a terminal, init must be told where the recovery key goes.
+	if r := cli(t, "", "secret", "init", "--key-file", secretsKeyFile()); r.code == 0 || !strings.Contains(r.stderr, "--recovery-key-out") {
+		t.Fatalf("non-interactive init without a recovery key destination must refuse: %s", r)
+	}
+	if st := mustCLI(t, "secret", "ls"); !strings.Contains(st, "not set up") {
+		t.Fatalf("the refused init must not have created a store:\n%s", st)
+	}
+	recoveryFile := filepath.Join(t.TempDir(), "recovery")
+	mustCLI(t, "secret", "init", "--key-file", secretsKeyFile(), "--recovery-key-out", recoveryFile)
+	recovery := readRecoveryKey(t, recoveryFile)
 
 	r := cli(t, "store-secret-1\n", "secret", "set", "e2e-httpbin")
 	if r.code != 0 || !strings.Contains(r.stdout, "used by credential httpbin-store") {
@@ -97,6 +111,55 @@ func TestSecretStoreCredential(t *testing.T) {
 	// Deleting the secret stops injection in running sandboxes.
 	mustCLI(t, "secret", "rm", "e2e-httpbin")
 	waitForKey(t, name, "")
+
+	checkRecoveryKeyGuardsMethods(t, recovery)
+}
+
+// Anything that can reach the daemon could otherwise add an unlock method it
+// knows, then decrypt a copy of the store elsewhere. Changes must prove the
+// recovery key.
+func checkRecoveryKeyGuardsMethods(t *testing.T, recovery string) {
+	t.Helper()
+	const pass = "a long enough passphrase"
+	addPassphrase := func(proof string) result {
+		return cli(t, proof+"\n"+pass+"\n"+pass+"\n", "secret", "add-method", "--passphrase")
+	}
+	if r := addPassphrase(""); r.code == 0 || !strings.Contains(r.stderr, "requires the recovery key") {
+		t.Errorf("adding a method without the recovery key must be refused: %s", r)
+	}
+	wrong, err := secrets.GenerateRecoveryKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := addPassphrase(wrong); r.code == 0 || !strings.Contains(r.stderr, "does not unlock") {
+		t.Errorf("adding a method with the wrong recovery key must be refused: %s", r)
+	}
+	if r := addPassphrase(recovery); r.code != 0 {
+		t.Fatalf("adding a method with the recovery key: %s", r)
+	}
+	mustCLI(t, "secret", "lock")
+	mustCLIIn(t, pass+"\n", "secret", "unlock")
+
+	// Rotation: the new key works, the old one no longer authorizes anything.
+	r := cli(t, recovery+"\n", "secret", "rotate-recovery-key", "--recovery-key-out", "-")
+	rotated := recoveryKeyRE.FindString(r.stdout)
+	if r.code != 0 || rotated == "" || rotated == recovery {
+		t.Fatalf("rotate: %s", r)
+	}
+	if strings.Count(r.stdout, "\n") != 1 {
+		t.Errorf("with --recovery-key-out -, stdout must hold only the key, for piping:\n%q", r.stdout)
+	}
+	if r := cli(t, recovery+"\n", "secret", "remove-method", "passphrase"); r.code == 0 {
+		t.Errorf("the old recovery key must stop working after rotation: %s", r)
+	}
+	mustCLIIn(t, rotated+"\n", "secret", "remove-method", "passphrase")
+
+	// And it unlocks the store, as it would on a new machine.
+	mustCLI(t, "secret", "lock")
+	mustCLIIn(t, strings.ToLower(rotated)+"\n", "secret", "unlock", "--recovery-key")
+	if ls := mustCLI(t, "secret", "ls"); !strings.Contains(ls, "secret store: unlocked") {
+		t.Errorf("after recovery-key unlock:\n%s", ls)
+	}
 }
 
 // Supervisors run the proxy that faces guest traffic, so they must hold
@@ -122,4 +185,22 @@ func TestSupervisorEnvironmentIsScrubbed(t *testing.T) {
 	}
 	// The granted sandbox still gets its credential, delivered over the pipe.
 	waitForKey(t, granted, testSecret)
+}
+
+var recoveryKeyRE = regexp.MustCompile(`[A-Z2-7]{4}(-[A-Z2-7]{4}){8}`)
+
+func readRecoveryKey(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+		t.Errorf("recovery key file mode = %o, want 600", st.Mode().Perm())
+	}
+	k := recoveryKeyRE.FindString(string(b))
+	if k == "" {
+		t.Fatalf("no recovery key in %s", path)
+	}
+	return k
 }

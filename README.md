@@ -100,6 +100,7 @@ Design details, the threat model and its known gaps are in
 | Hardware | Apple silicon | x86_64 or arm64 with `/dev/kvm` |
 | Hypervisor | built in (Virtualization.framework) | [`cloud-hypervisor`](https://www.cloudhypervisor.org/) and `virtiofsd` on `PATH` |
 | Build | Go 1.26+, Xcode command line tools | Go 1.26+ |
+| Web UI build (optional) | Node.js 24+ | Node.js 24+ |
 | Images | Docker (also used to write the ext4 disk) | `e2fsprogs` ≥ 1.47.1 with libarchive, or Docker |
 | Kernel build | Docker | Docker |
 
@@ -381,6 +382,26 @@ sandboxes, their policy enforcement and attached `run`/`exec` sessions are
 unaffected; `exec` connects to the sandbox's supervisor directly and works
 even with no daemon running. `bulkhead stop` is what stops a sandbox.
 
+### Web UI
+
+`bulkhead-web` is a separate program that serves a browser UI for the
+daemon: status, sandboxes (create, start, stop, remove), egress policy with
+the live allow/deny log, credential grants, secrets (add, replace, delete,
+lock, unlock) and logs. It talks only to the daemon's socket.
+
+```sh
+make web                       # builds the UI (needs Node.js) and bin/bulkhead-web
+bin/bulkhead-web [--open]      # prints http://127.0.0.1:7400/#token=...
+```
+
+Open the printed address. It works until `bulkhead-web` stops, and a new one
+is printed every start. It listens on loopback only and refuses other
+addresses. API calls need the token (as a bearer header, never a cookie),
+and requests for other host names or from other origins are refused, so
+websites cannot reach it through your browser. Secret values can be written
+but never read back. Setting up the store, changing unlock methods (which
+handle the recovery key) and a shell into a sandbox stay in the CLI.
+
 ### Files
 
 State lives in `~/.bulkhead` (`/var/lib/bulkhead` for a root daemon on
@@ -434,7 +455,12 @@ before a merge.
 make test     # unit tests (race detector)
 make vet      # vet for the host, for Linux, and the e2e suite
 make e2e      # boots real sandboxes; ~45 s once the test image is cached
+make web-test # web UI type-check and unit tests (needs Node.js)
 ```
+
+The UI lives in `web/` (React, TypeScript, Vite, Mantine). `npm run dev` in
+`web/` serves it with live reload, relaying `/api` to a running
+`bulkhead-web` (`BULKHEAD_WEB`, default `http://127.0.0.1:7400`).
 
 `make e2e` drives the real CLI, daemon and supervisors: boot, exec streams
 and exit codes, terminals, workspace sharing, the absence of any network
@@ -449,6 +475,8 @@ fails it prints the guest's console.
 | --- | --- |
 | `cmd/bulkhead` | CLI, daemon and supervisor entry points |
 | `cmd/bulkhead-agent` | In-guest init and agent (static Linux binary) |
+| `cmd/bulkhead-web`, `internal/web` | Web UI server: loopback only, token, relays an allowlist of daemon routes |
+| `web/` | Web UI source (React); built into `internal/web/dist` and embedded |
 | `internal/daemon` | Control plane and HTTP API |
 | `internal/supervisor` | Per-sandbox process: VM, proxy, exec |
 | `internal/proxy` | Egress proxy, policy, credential injection, CA |
@@ -463,4 +491,6 @@ Bulkhead is licensed under the [Apache License 2.0](LICENSE). You are
 welcome to fork it, continue the work, and build on it, including
 commercially. Forks and derivative works must keep the copyright and
 license notices, carry forward the [NOTICE](NOTICE) file, and mark files
-they have changed.
+they have changed. The web UI bundles third-party packages under MIT and
+other permissive licenses; their notices are generated at build time and
+served at `/third-party-licenses.txt`.

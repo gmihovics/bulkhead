@@ -47,6 +47,18 @@ jobs:
       - name: Build guest agent (amd64, arm64)
         run: make agent
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Web UI (type-check, test, build)
+        run: |
+          make web-test
+          make web
+          test -f internal/web/dist/index.html
+
   macos:
     name: macOS (vet, test, signed CLI)
     # Pinned: macos-latest moves to new images, whose capacity can lag (jobs

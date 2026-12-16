@@ -20,6 +20,7 @@ const (
 	AgentPort  uint32 = 1024 // host -> guest: control and exec
 	ProxyPort  uint32 = 1080 // guest -> host: HTTP(S) egress proxy
 	ConfigPort uint32 = 1081 // guest -> host: boot-time GuestConfig
+	TimePort   uint32 = 1082 // guest -> host: current host time (TimeInfo)
 
 	// GuestProxyListen is where the agent exposes the egress proxy inside the
 	// guest. It binds all interfaces so containers run by the in-guest dockerd
@@ -56,6 +57,13 @@ type ExecSpec struct {
 	TTY  bool     `json:"tty,omitempty"`
 	Rows uint16   `json:"rows,omitempty"`
 	Cols uint16   `json:"cols,omitempty"`
+}
+
+// TimeInfo is served by the host on TimePort. The guest has no network and
+// so no NTP, and a VM's clock stops while its host sleeps; the agent uses
+// this to keep the guest clock in step with the host.
+type TimeInfo struct {
+	UnixNano int64 `json:"unixNano"`
 }
 
 // GuestConfig is served by the host on ConfigPort when the guest boots.

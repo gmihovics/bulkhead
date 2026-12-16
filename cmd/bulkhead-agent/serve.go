@@ -49,6 +49,7 @@ func runServe() {
 	a.applyConfig()
 
 	go a.proxyBridge()
+	go syncClock()
 	if cfg.StartDocker {
 		a.startDockerd()
 	}

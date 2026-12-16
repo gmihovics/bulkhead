@@ -98,6 +98,12 @@ func (s *supervisor) boot(ctx context.Context) error {
 		proxyL.Close()
 		return fail(fmt.Errorf("listen config vsock: %w", err))
 	}
+	timeL, err := vm.ListenHost(proto.TimePort)
+	if err != nil {
+		proxyL.Close()
+		configL.Close()
+		return fail(fmt.Errorf("listen time vsock: %w", err))
+	}
 
 	p := proxy.New(sb.Policy, ca, creds.ProxyCredentials(creds.Granted(cfg, sb.Credentials)),
 		slog.New(slog.NewJSONHandler(proxyLog, nil)).With("sandbox", name))
@@ -107,6 +113,7 @@ func (s *supervisor) boot(ctx context.Context) error {
 	if err := s.attachProxy(p); err != nil {
 		proxyL.Close()
 		configL.Close()
+		timeL.Close()
 		return fail(err)
 	}
 	go func() {
@@ -115,6 +122,7 @@ func (s *supervisor) boot(ctx context.Context) error {
 		}
 	}()
 	go serveConfig(s.ctx, configL, guestCfg)
+	go serveTime(s.ctx, timeL)
 
 	if err := waitReady(ctx, vm); err != nil {
 		return fail(fmt.Errorf("%w (see %s)", err, spec.ConsoleLog))
@@ -195,6 +203,19 @@ func serveConfig(ctx context.Context, l net.Listener, cfg proto.GuestConfig) {
 			return
 		}
 		proto.WriteJSON(conn, cfg)
+		conn.Close()
+	}
+}
+
+// serveTime answers each connection with the host's current time.
+func serveTime(ctx context.Context, l net.Listener) {
+	go func() { <-ctx.Done(); l.Close() }()
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		proto.WriteJSON(conn, proto.TimeInfo{UnixNano: time.Now().UnixNano()})
 		conn.Close()
 	}
 }

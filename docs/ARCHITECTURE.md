@@ -72,6 +72,19 @@ through it too, bounded by `?lines=` (default 200, at most 10000):
 as text, and `GET /v1/sandboxes/{name}/egress` as parsed egress decisions.
 Clients such as the web UI need nothing but the socket.
 
+**Web UI.** `bulkhead-web` is a separate, stateless program: it serves the
+embedded React app and relays an allowlist of these routes from `/api/v1/...`
+to the socket. Because any website can make a browser send requests to a
+local port, it listens on loopback only and checks every request: the
+`Host` header must name it on loopback (defeating DNS rebinding), API calls
+need a per-start bearer token (handed over in the URL fragment, never a
+cookie, so cross-site requests cannot carry it), and any `Origin` must be
+its own. Responses carry a strict CSP and `frame-ancestors 'none'`. Not
+relayed: exec, stopping the daemon, and secret store setup and unlock method
+changes, which handle the recovery key. A daemon older than the UI answers
+unknown routes with plain-text 404s, which the relay explains as "restart
+the daemon".
+
 Supervisor control API: `GET /status`, `POST /stop`, `POST /reload`, and
 `POST /exec` (upgrade to an exec session). **The local CLI execs by
 connecting to the supervisor socket directly**, so attached sessions, like
@@ -149,6 +162,7 @@ lost.
 | --- | --- |
 | `cmd/bulkhead` | CLI, `bulkhead daemon run/start/stop/status/logs`, and the hidden `supervise` |
 | `cmd/bulkhead-agent` | Static Linux guest init + agent |
+| `cmd/bulkhead-web`, `internal/web` | Web UI server and relay; `web/` holds the React source |
 | `internal/daemon` | Control plane: create/remove, policy and credential edits, exec brokering, HTTP API |
 | `internal/supervisor` | Per-sandbox process: VM, egress proxy, boot config, control socket |
 | `internal/creds` | Credential grants → proxy headers and guest placeholders |

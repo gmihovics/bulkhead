@@ -69,12 +69,18 @@ gh pr create --base main --head bugfix/0.2.1 --title "Fix ..." --body "..."
 Every merge into `main` must pass these locally; CI enforces the first two:
 
 ```sh
-make vet     # host, Linux and the e2e suite
-make test    # unit tests, race detector
-make e2e     # boots real sandboxes; needs a kernel, Docker and network
+make vet       # host, Linux and the e2e suite
+make test      # unit tests, race detector
+make web-test  # web UI type-check and unit tests (when web/ changed)
+make e2e       # boots real sandboxes; needs a kernel, Docker and network
 ```
 
-CI runs formatting, vet, the unit tests and both builds (Linux and macOS) on
+Web UI dependencies are pinned to exact versions in `web/package.json` and
+locked in `web/package-lock.json`. Install scripts are off unless listed in
+`allowScripts`. Keep runtime dependencies few: each one ships inside
+`bulkhead-web`.
+
+CI runs formatting, vet, the unit tests, the web UI checks and build, and both builds (Linux and macOS) on
 every push to `main` and every pull request. It cannot run `make e2e`, which
 boots real VMs, so that one is on you before merging.
 

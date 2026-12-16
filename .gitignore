@@ -38,3 +38,6 @@ go.work.sum
 .vscode/
 *.swp
 *~
+/web/node_modules/
+/internal/web/dist/*
+!/internal/web/dist/.gitkeep

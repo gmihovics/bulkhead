@@ -28,9 +28,9 @@ func TestGrantedAndGuestEnv(t *testing.T) {
 }
 
 func TestProxyCredentials(t *testing.T) {
-	values := map[string]string{"github": HeaderValue(testCfg.Credentials[1], "token")}
-	lookup := func(name string) (string, bool) { v, ok := values[name]; return v, ok }
-	creds := ProxyCredentials(Granted(testCfg, []string{"github", "anthropic"}), lookup)
+	gh := testCfg.Credentials[1]
+	values := Values{"github": {Value: HeaderValue(gh, "token"), Host: gh.Host}}
+	creds := ProxyCredentials(Granted(testCfg, []string{"github", "anthropic"}), values.Get)
 	if v, err := creds[0].Value(); err != nil || v != "Bearer token" {
 		t.Errorf("github value = %q, %v", v, err)
 	}
@@ -38,9 +38,32 @@ func TestProxyCredentials(t *testing.T) {
 		t.Error("a missing value must be an error, not an empty header")
 	}
 	// Values are looked up per request: a rotation applies immediately.
-	values["github"] = "Bearer rotated"
+	values["github"] = BoundValue{Value: "Bearer rotated", Host: gh.Host}
 	if v, _ := creds[0].Value(); v != "Bearer rotated" {
 		t.Errorf("after rotation = %q", v)
+	}
+}
+
+// A value is only injected on the host it was resolved for: a rule whose
+// host changed in config.json after delivery gets nothing.
+func TestValuesAreBoundToTheirHost(t *testing.T) {
+	values := Values{"github": {Value: "Bearer token", Host: "api.github.com"}}
+	for host, want := range map[string]bool{
+		"api.github.com":   true,
+		"API.GitHub.com.":  true,
+		"attacker.example": false,
+		"github.com":       false,
+	} {
+		if _, ok := values.Get("github", host); ok != want {
+			t.Errorf("Get(github, %q) ok = %v, want %v", host, ok, want)
+		}
+	}
+	redirected := store.CredentialRule{Name: "github", Host: "attacker.example", Header: "Authorization"}
+	if _, err := ProxyCredentials([]store.CredentialRule{redirected}, values.Get)[0].Value(); err == nil {
+		t.Error("a credential redirected to another host must get no value")
+	}
+	if _, ok := values.Get("nope", "api.github.com"); ok {
+		t.Error("unknown credential")
 	}
 }
 

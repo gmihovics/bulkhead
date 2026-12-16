@@ -64,6 +64,8 @@ type DaemonStatus struct {
 // change itself succeeded; Warnings name running sandboxes that could not
 // be given the new values.
 type SecretsResult struct {
+	// Hosts the secret may now be sent to (after a set).
+	Hosts    []string `json:"hosts,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
 }
 
@@ -82,6 +84,9 @@ type SecretInfo struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 	// UsedBy lists the credentials whose value is this secret.
 	UsedBy []string `json:"usedBy,omitempty"`
+	// Hosts the secret may be sent to; null for a secret from before
+	// secrets had hosts that no credential used when it was upgraded.
+	Hosts []string `json:"hosts"`
 }
 
 // UnlockMethod selects key sources for init, unlock and adding a method.
@@ -107,6 +112,9 @@ type MethodChange struct {
 // SecretValue sets a secret. It is only ever sent to the daemon.
 type SecretValue struct {
 	Value string `json:"value"`
+	// Hosts the secret may be sent to. Empty keeps the current ones, or for
+	// a new secret uses the hosts of the credentials that name it.
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // CredentialInfo describes a configured credential. The secret itself is
@@ -117,8 +125,10 @@ type CredentialInfo struct {
 	Header string `json:"header"`
 	// Source is where the value comes from: "secret NAME" or "env $VAR".
 	Source string `json:"source"`
-	// Available reports whether the daemon can resolve the value now.
-	Available bool `json:"available"`
+	// Available reports whether the daemon can resolve the value now;
+	// Problem says why not.
+	Available bool   `json:"available"`
+	Problem   string `json:"problem,omitempty"`
 }
 
 // PolicyChange edits a sandbox's egress policy. Nil fields are unchanged.

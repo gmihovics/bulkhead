@@ -198,7 +198,7 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
 		var v api.SecretValue
 		if decode(w, r, &v) {
-			res, err := d.SetSecret(r.Context(), r.PathValue("name"), []byte(v.Value))
+			res, err := d.SetSecret(r.Context(), r.PathValue("name"), []byte(v.Value), v.Hosts)
 			reply(w, res, err)
 		}
 	})

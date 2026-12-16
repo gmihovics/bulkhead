@@ -120,6 +120,8 @@ export interface SecretInfo {
   name: string;
   updatedAt: string;
   usedBy?: string[];
+  /** Hosts it may be sent to; null for an old secret no credential used. */
+  hosts: string[] | null;
 }
 
 export interface SecretsStatus {
@@ -136,6 +138,7 @@ export interface CredentialInfo {
   header: string;
   source: string;
   available: boolean;
+  problem?: string;
 }
 
 export interface CreateRequest {
@@ -164,6 +167,7 @@ export interface CredentialsResult {
 }
 
 export interface SecretsResult {
+  hosts?: string[];
   warnings?: string[];
 }
 
@@ -206,8 +210,9 @@ export const api = {
   images: () => apiJSON<Image[]>('GET', '/v1/images'),
 
   secrets: () => apiJSON<SecretsStatus>('GET', '/v1/secrets'),
-  setSecret: (name: string, value: string) =>
-    apiJSON<SecretsResult>('PUT', `/v1/secrets/${enc(name)}`, { value }),
+  /** Empty hosts keep the current ones (or, for a new secret, those of the credentials naming it). */
+  setSecret: (name: string, value: string, hosts: string[] = []) =>
+    apiJSON<SecretsResult>('PUT', `/v1/secrets/${enc(name)}`, hosts.length ? { value, hosts } : { value }),
   deleteSecret: (name: string) => apiJSON<SecretsResult>('DELETE', `/v1/secrets/${enc(name)}`),
   unlock: (m: UnlockMethod) => apiJSON<SecretsResult>('POST', '/v1/secrets/unlock', m),
   lock: () => apiJSON<void>('POST', '/v1/secrets/lock'),

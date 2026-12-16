@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/creds"
 	"github.com/gmihovics/bulkhead/internal/netutil"
 	"github.com/gmihovics/bulkhead/internal/proto"
 )
@@ -207,7 +208,7 @@ type SpawnOptions struct {
 	AgentPath string
 	// Secrets are the sandbox's credential values, by credential name. They
 	// reach the supervisor over a pipe, never its environment or arguments.
-	Secrets map[string]string
+	Secrets creds.Values
 	LogPath string
 	Timeout time.Duration
 }

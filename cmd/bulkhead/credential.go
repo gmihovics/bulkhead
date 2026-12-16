@@ -62,14 +62,27 @@ func credentialLsCmd() *cobra.Command {
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(tw, "NAME\tHOST\tHEADER\tVALUE FROM\tAVAILABLE")
+			var problems []string
 			for _, ci := range show {
 				avail := "yes"
 				if !ci.Available {
 					avail = "no"
+					if ci.Problem != "" {
+						problems = append(problems, ci.Name+": "+ci.Problem)
+					}
 				}
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", ci.Name, ci.Host, ci.Header, ci.Source, avail)
 			}
-			return tw.Flush()
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+			if len(problems) > 0 {
+				fmt.Println()
+				for _, p := range problems {
+					fmt.Println(p)
+				}
+			}
+			return nil
 		},
 	}
 }

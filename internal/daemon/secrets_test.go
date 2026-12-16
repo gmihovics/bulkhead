@@ -83,13 +83,13 @@ func TestSecretChangesSurviveOutdatedSupervisor(t *testing.T) {
 		t.Error("the store must be unlocked")
 	}
 
-	res, err = d.SetSecret(ctx, "tok", []byte("v"))
+	res, err = d.SetSecret(ctx, "tok", []byte("v"), nil)
 	check("set", res, err)
 	res, err = d.DeleteSecret(ctx, "tok")
 	check("delete", res, err)
 
 	// Only sandboxes using the secret are pushed to.
-	if res, err := d.SetSecret(ctx, "unused", []byte("v")); err != nil || len(res.Warnings) != 0 {
+	if res, err := d.SetSecret(ctx, "unused", []byte("v"), []string{"other.example"}); err != nil || len(res.Warnings) != 0 {
 		t.Errorf("set unused secret: %v %q", err, res.Warnings)
 	}
 }

@@ -67,7 +67,7 @@ func TestRecoveryKeyRestoresAccess(t *testing.T) {
 	if err := s.Init(kf, RecoveryKey{Value: rk}); err != nil {
 		t.Fatal(err)
 	}
-	s.Set("api", []byte("value"))
+	s.Set("api", []byte("value"), testHosts)
 	s.Close()
 
 	// "New machine": the old key file is gone.
@@ -82,7 +82,7 @@ func TestRecoveryKeyRestoresAccess(t *testing.T) {
 	if err := s.Unlock(RecoveryKey{Value: strings.ToLower(rk)}); err != nil {
 		t.Fatalf("recovery key: %v", err)
 	}
-	if v, _ := s.Get("api"); string(v) != "value" {
+	if v, _ := s.Get("api"); string(v.Value) != "value" {
 		t.Errorf("after recovery = %q", v)
 	}
 	// Re-establish an everyday method on the new machine.

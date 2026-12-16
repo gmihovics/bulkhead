@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/gmihovics/bulkhead/internal/api"
+	"github.com/gmihovics/bulkhead/internal/creds"
 	"github.com/gmihovics/bulkhead/internal/netutil"
 	"github.com/gmihovics/bulkhead/internal/proxy"
 	"github.com/gmihovics/bulkhead/internal/store"
@@ -61,7 +62,7 @@ type Options struct {
 	// Secrets are the header values for this sandbox's granted credentials,
 	// by credential name, as delivered by the daemon. The supervisor holds
 	// nothing else: it starts with a scrubbed environment.
-	Secrets map[string]string
+	Secrets creds.Values
 }
 
 // SecretUpdate replaces a supervisor's credential values. Values not listed
@@ -69,8 +70,8 @@ type Options struct {
 // is retained: the daemon sends those when it cannot resolve a value right
 // now (for example while its secret store is locked).
 type SecretUpdate struct {
-	Values map[string]string `json:"values"`
-	Keep   []string          `json:"keep,omitempty"`
+	Values creds.Values `json:"values"`
+	Keep   []string     `json:"keep,omitempty"`
 }
 
 type supervisor struct {
@@ -91,7 +92,7 @@ type supervisor struct {
 	stopErr  error
 
 	valuesMu sync.RWMutex
-	values   map[string]string // credential name -> header value
+	values   creds.Values
 }
 
 // Run boots the sandbox and serves its control socket until the VM exits.
@@ -123,7 +124,7 @@ func run(ctx context.Context, o Options) error {
 		return err
 	}
 
-	s := &supervisor{o: o, log: o.Log, startedAt: time.Now().UTC(), values: map[string]string{}}
+	s := &supervisor{o: o, log: o.Log, startedAt: time.Now().UTC(), values: creds.Values{}}
 	for k, v := range o.Secrets {
 		s.values[k] = v
 	}
@@ -243,18 +244,18 @@ func (s *supervisor) reload() error {
 	return s.syncProxy(s.proxy)
 }
 
-// lookup serves credential values to the proxy, per request.
-func (s *supervisor) lookup(credential string) (string, bool) {
+// lookup serves credential values to the proxy, per request, only for the
+// host each value is bound to.
+func (s *supervisor) lookup(credential, host string) (string, bool) {
 	s.valuesMu.RLock()
 	defer s.valuesMu.RUnlock()
-	v, ok := s.values[credential]
-	return v, ok
+	return s.values.Get(credential, host)
 }
 
 // updateSecrets applies an update from the daemon and resyncs the proxy,
 // which also cuts sessions whose credentials came or went.
 func (s *supervisor) updateSecrets(u SecretUpdate) error {
-	next := make(map[string]string, len(u.Values)+len(u.Keep))
+	next := make(creds.Values, len(u.Values)+len(u.Keep))
 	s.valuesMu.Lock()
 	for _, k := range u.Keep {
 		if v, ok := s.values[k]; ok {

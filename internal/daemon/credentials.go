@@ -75,10 +75,14 @@ func (d *Daemon) Credentials() ([]api.CredentialInfo, error) {
 	out := make([]api.CredentialInfo, 0, len(cfg.Credentials))
 	for _, r := range cfg.Credentials {
 		_, err := d.resolve(r)
-		out = append(out, api.CredentialInfo{
+		info := api.CredentialInfo{
 			Name: r.Name, Host: r.Host, Header: r.Header,
 			Source: creds.Source(r), Available: err == nil,
-		})
+		}
+		if err != nil {
+			info.Problem = err.Error()
+		}
+		out = append(out, info)
 	}
 	return out, nil
 }

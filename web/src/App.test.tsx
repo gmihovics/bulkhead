@@ -19,7 +19,7 @@ function serve(handler: Handler) {
 }
 
 const daemon = { pid: 4242, startedAt: new Date().toISOString(), build: 'abc123', home: '/home/me/.bulkhead' };
-const secrets = { initialized: true, locked: false, methods: ['keychain', 'recovery-key'], keychainSupported: true, secrets: [] };
+const secrets = { initialized: true, locked: false, methods: ['keychain', 'recovery-key'], keychainSupported: true, secrets: [] as unknown[] };
 
 function renderApp() {
   return render(
@@ -69,6 +69,27 @@ describe('App', () => {
     renderApp();
     expect(await screen.findByText(/pid 4242/)).toBeTruthy();
     expect(await screen.findByText(/unlock methods: keychain, recovery-key/)).toBeTruthy();
+  });
+
+  it('sends the hosts a secret may go to', async () => {
+    localStorage.setItem('bulkhead-web-token', 'tok');
+    window.location.hash = '#/secrets';
+    const fetch = serve((method, path) => {
+      if (path === '/v1/daemon') return { status: 200, body: daemon };
+      if (path === '/v1/secrets' && method === 'GET') return { status: 200, body: secrets };
+      return { status: 200, body: { hosts: ['api.example.com'] } };
+    });
+    const user = userEvent.setup();
+    renderApp();
+    await user.click(await screen.findByRole('button', { name: 'Add secret' }));
+    await user.type(await screen.findByLabelText('Name'), 'api-key');
+    await user.type(screen.getByLabelText(/^Value/), 'sk-test');
+    await user.type(screen.getByRole('combobox', { name: /^Sent only to/ }), 'api.example.com{enter}');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      const put = fetch.mock.calls.find(([, init]) => init?.method === 'PUT');
+      expect(JSON.parse(put?.[1]?.body as string)).toEqual({ value: 'sk-test', hosts: ['api.example.com'] });
+    });
   });
 
   it('stores a secret without ever reading one back', async () => {

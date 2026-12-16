@@ -133,8 +133,9 @@ lost.
 ## Secrets
 
 - **Storage.** `secrets.db` (SQLite) holds each value encrypted with
-  AES-256-GCM under a random data key, with the secret's name as associated
-  data so ciphertexts cannot be swapped between rows. The data key is stored
+  AES-256-GCM under a random data key, with the secret's name and hosts as
+  associated data, so ciphertexts cannot be swapped between rows and the
+  hosts cannot be edited in the file. The data key is stored
   only wrapped by unlock methods: a random key in the macOS Keychain
   (this-device-only), a key file (HKDF), a passphrase (Argon2id), or a
   recovery key (160 random bits + checksum, HKDF).
@@ -146,6 +147,18 @@ lost.
   their init methods. The recovery key is generated client-side, shown once
   (or written to a file or stdout the caller names), and only passes through
   the daemon to be wrapped; it is never logged or stored in the clear.
+- **Secrets are bound to hosts.** A credential says where a secret goes, so
+  whoever can define credentials could otherwise point one at a host they
+  control and collect the secret without ever reading it. Each secret
+  records the hosts it may be sent to, chosen by whoever enters its value;
+  changing them requires entering the value again. The daemon resolves a
+  secret only for a credential whose host is among them, and delivers each
+  value with that host; the supervisor, which reads `config.json` itself,
+  injects it only there, so editing the file behind a running sandbox
+  cannot redirect it either. Secrets stored before this existed are bound
+  once, at the first unlock, to the hosts of the credentials using them
+  then. Env-var credentials have no such binding: `config.json` is trusted
+  for them.
 - **Resolution.** Only the daemon unlocks the store and reads the
   environment. It resolves the values of a sandbox's granted credentials
   (formatted into header values) and nothing else.

@@ -19,7 +19,7 @@ import (
 	"github.com/gmihovics/bulkhead/internal/proxy"
 )
 
-var ErrDaemonDown = errors.New("bulkhead daemon is not running (start it with `bulkhead daemon`)")
+var ErrDaemonDown = errors.New("the bulkhead daemon is not running (start it: bulkhead daemon start)")
 
 type Client struct {
 	socket string
@@ -82,6 +82,16 @@ func decodeError(resp *http.Response) error {
 		return errors.New(e.Error)
 	}
 	return fmt.Errorf("daemon returned %s", resp.Status)
+}
+
+func (c *Client) DaemonStatus(ctx context.Context) (api.DaemonStatus, error) {
+	var out api.DaemonStatus
+	return out, c.do(ctx, http.MethodGet, "/v1/daemon", nil, &out)
+}
+
+// StopDaemon asks the daemon to exit; running sandboxes keep running.
+func (c *Client) StopDaemon(ctx context.Context) error {
+	return c.do(ctx, http.MethodPost, "/v1/daemon/stop", nil, nil)
 }
 
 func (c *Client) List(ctx context.Context) ([]api.SandboxStatus, error) {

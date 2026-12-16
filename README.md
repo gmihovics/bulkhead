@@ -157,7 +157,7 @@ encrypted secret store (on macOS it is unlocked by your Keychain; you are
 prompted for the value, which is not echoed):
 
 ```sh
-bulkhead daemon                     # in its own terminal for now
+bulkhead daemon start               # runs in the background
 bulkhead secret set anthropic
 ```
 
@@ -363,7 +363,18 @@ security find-certificate -a -c <vendor-name> -p /Library/Keychains/System.keych
 Only CA certificates are accepted. A missing or invalid file fails
 `bulkhead start` rather than booting a sandbox with a partial trust store.
 
-### Daemon restarts
+### The daemon
+
+```sh
+bulkhead daemon start          # in the background; does nothing if running
+bulkhead daemon status         # pid, uptime, sandboxes, secret store, credentials
+bulkhead daemon logs [-f]      # ~/.bulkhead/daemon.log
+bulkhead daemon stop
+bulkhead daemon run [--debug]  # in the foreground, logging to stderr
+```
+
+`daemon start` passes on the environment of the shell it runs in, which
+`valueEnv` credentials read. Only one daemon runs per state directory.
 
 The daemon can be stopped, restarted or upgraded at any time. Running
 sandboxes, their policy enforcement and attached `run`/`exec` sessions are
@@ -378,6 +389,9 @@ Linux; override with `BULKHEAD_HOME`):
 | Path | Contents |
 | --- | --- |
 | `config.json` | Credentials, default allowlist, trusted CAs |
+| `secrets.db` | Encrypted secret store |
+| `daemon.log` | Log of the daemon started by `daemon start` (rotated to `daemon.log.1` at 10 MiB) |
+| `daemon.pid` | Lock held by the running daemon, with its pid |
 | `kernel/vmlinux` | Guest kernel |
 | `images/<name>/` | Image disk and metadata |
 | `sandboxes/<name>/rootfs.ext4` | The sandbox's persistent disk |

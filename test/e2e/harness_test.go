@@ -234,7 +234,7 @@ func startDaemon(s *store.Store) (*daemonProc, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(cliBin, "daemon", "--debug")
+	cmd := exec.Command(cliBin, "daemon", "run", "--debug")
 	cmd.Env = append(os.Environ(), "BULKHEAD_HOME="+s.Root, "BULKHEAD_E2E_SECRET="+testSecret,
 		unrelatedEnv+"=must-not-reach-supervisors")
 	cmd.Stdout, cmd.Stderr = logf, logf

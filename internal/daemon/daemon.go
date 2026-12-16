@@ -39,7 +39,9 @@ const (
 	defaultCPUs   = 2
 	defaultMemMiB = 4096
 	probeTimeout  = 2 * time.Second
-	stopTimeout   = 60 * time.Second
+	// shutdownTimeout bounds how long a stopping daemon waits for requests.
+	shutdownTimeout = 30 * time.Second
+	stopTimeout     = 60 * time.Second
 	// Boot reads the initramfs within seconds; older archives are unused.
 	initramfsMaxAge = time.Hour
 )
@@ -50,6 +52,11 @@ type Daemon struct {
 	agentPath string // linux bulkhead-agent for the guest architecture
 	exe       string // this binary, run as `bulkhead supervise`
 	secrets   *secrets.Store
+	startedAt time.Time
+
+	// shutdown stops Serve; set while it runs.
+	shutdownMu sync.Mutex
+	shutdown   context.CancelFunc
 
 	// mu serializes read-modify-write of stored sandboxes.
 	mu sync.Mutex

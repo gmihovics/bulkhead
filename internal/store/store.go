@@ -64,6 +64,8 @@ func Open(root string) (*Store, error) {
 }
 
 func (s *Store) SocketPath() string         { return filepath.Join(s.Root, "bulkhead.sock") }
+func (s *Store) DaemonLog() string          { return filepath.Join(s.Root, "daemon.log") }
+func (s *Store) DaemonLock() string         { return filepath.Join(s.Root, "daemon.pid") }
 func (s *Store) CADir() string              { return filepath.Join(s.Root, "ca") }
 func (s *Store) KernelPath() string         { return filepath.Join(s.Root, "kernel", "vmlinux") }
 func (s *Store) InitramfsDir() string       { return filepath.Join(s.Root, "initramfs") }

@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,7 +22,6 @@ import (
 
 	"github.com/gmihovics/bulkhead/internal/api"
 	"github.com/gmihovics/bulkhead/internal/client"
-	"github.com/gmihovics/bulkhead/internal/daemon"
 	"github.com/gmihovics/bulkhead/internal/image"
 	"github.com/gmihovics/bulkhead/internal/proxy"
 	"github.com/gmihovics/bulkhead/internal/store"
@@ -76,7 +74,7 @@ func newRoot() *app {
 		SilenceErrors: true,
 	}
 	a.root.AddCommand(
-		daemonCmd(),
+		daemonCmd(a),
 		imageCmd(),
 		createCmd(),
 		startCmd(),
@@ -91,44 +89,6 @@ func newRoot() *app {
 		superviseCmd(),
 	)
 	return a
-}
-
-func daemonCmd() *cobra.Command {
-	var debug bool
-	var agentPath string
-	cmd := &cobra.Command{
-		Use:   "daemon",
-		Short: "Run the sandbox daemon in the foreground",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			level := slog.LevelInfo
-			if debug {
-				level = slog.LevelDebug
-			}
-			log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
-			s, err := openStore()
-			if err != nil {
-				return err
-			}
-			if agentPath == "" {
-				if agentPath, err = defaultAgentPath(runtime.GOARCH); err != nil {
-					return err
-				}
-			}
-			d, err := daemon.New(s, log, agentPath)
-			if err != nil {
-				return err
-			}
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			// Sandboxes have their own supervisors and keep running after
-			// the daemon exits; `bulkhead stop` stops them.
-			return d.Serve(ctx, s.SocketPath())
-		},
-	}
-	cmd.Flags().BoolVar(&debug, "debug", false, "verbose logging")
-	cmd.Flags().StringVar(&agentPath, "agent", "", "linux bulkhead-agent binary to boot guests with (default: next to bulkhead)")
-	return cmd
 }
 
 // readSecretsFD reads the credential values the daemon passes to a new

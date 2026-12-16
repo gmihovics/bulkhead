@@ -50,6 +50,11 @@ socket paths to 104 bytes), so:
 - **The daemon can crash, restart or be upgraded with sandboxes running.**
   Guests, attached exec sessions and egress enforcement carry on; a new
   daemon adopts them.
+- **One daemon per state directory**, likewise by a `flock` on `daemon.pid`;
+  a second one refuses to start instead of replacing the socket.
+  `bulkhead daemon start` runs `daemon run` detached (`setsid`), logging to
+  `daemon.log`; `daemon stop` uses `POST /v1/daemon/stop`, which lets
+  in-flight requests finish.
 - **One supervisor per sandbox** is guaranteed by an exclusive `flock` on
   `sandboxes/<name>/supervisor.lock`, released by the kernel if the
   supervisor dies, so a crashed sandbox can always be started again.
@@ -133,7 +138,7 @@ lost.
 
 | Path | Role |
 | --- | --- |
-| `cmd/bulkhead` | CLI and `bulkhead daemon` |
+| `cmd/bulkhead` | CLI, `bulkhead daemon run/start/stop/status/logs`, and the hidden `supervise` |
 | `cmd/bulkhead-agent` | Static Linux guest init + agent |
 | `internal/daemon` | Control plane: create/remove, policy and credential edits, exec brokering, HTTP API |
 | `internal/supervisor` | Per-sandbox process: VM, egress proxy, boot config, control socket |

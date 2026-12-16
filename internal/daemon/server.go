@@ -10,38 +10,93 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/gmihovics/bulkhead/internal/api"
 	"github.com/gmihovics/bulkhead/internal/netutil"
 	"github.com/gmihovics/bulkhead/internal/store"
 )
 
-// Serve runs the control API on a unix socket that only the owner can use.
+// Serve runs the control API on a unix socket that only the owner can use,
+// until ctx is done or a client asks it to stop. Only one daemon may serve
+// a state directory.
 func (d *Daemon) Serve(ctx context.Context, socketPath string) error {
-	os.Remove(socketPath)
+	release, err := lockInstance(d.store.DaemonLock())
+	if err != nil {
+		return err
+	}
+	defer release()
+	os.Remove(socketPath) // left by a daemon that crashed: nothing holds the lock
 	l, err := net.Listen("unix", socketPath)
 	if err != nil {
 		return err
 	}
+	defer os.Remove(socketPath)
 	if err := os.Chmod(socketPath, 0o600); err != nil {
 		l.Close()
 		return err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	d.shutdownMu.Lock()
+	d.shutdown = cancel
+	d.startedAt = time.Now()
+	d.shutdownMu.Unlock()
+
 	srv := &http.Server{Handler: d.Handler()}
 	// Sandboxes kept running while no daemon was up; give them current
 	// credential values (the environment or store may have changed).
 	// Failures are logged by pushAll.
 	go d.pushAll(ctx, nil)
-	go func() { <-ctx.Done(); srv.Close() }()
-	d.log.Info("listening", "socket", socketPath)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-ctx.Done()
+		// Let in-flight requests (a stop reply, a sandbox starting) finish.
+		sctx, scancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer scancel()
+		if err := srv.Shutdown(sctx); err != nil {
+			d.log.Warn("requests still running at shutdown", "err", err)
+			srv.Close()
+		}
+	}()
+	d.log.Info("listening", "socket", socketPath, "pid", os.Getpid(), "build", build())
 	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-stopped
+	d.log.Info("stopped; sandboxes keep running")
 	return nil
+}
+
+// Status describes this daemon.
+func (d *Daemon) Status() api.DaemonStatus {
+	d.shutdownMu.Lock()
+	defer d.shutdownMu.Unlock()
+	return api.DaemonStatus{PID: os.Getpid(), StartedAt: d.startedAt, Build: build(), Home: d.store.Root}
+}
+
+// Shutdown makes Serve return once in-flight requests finish.
+func (d *Daemon) Shutdown() {
+	d.shutdownMu.Lock()
+	defer d.shutdownMu.Unlock()
+	if d.shutdown != nil {
+		d.log.Info("stop requested")
+		d.shutdown()
+	}
 }
 
 func (d *Daemon) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/daemon", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, d.Status(), nil)
+	})
+	// Stops the daemon; running sandboxes are not affected.
+	mux.HandleFunc("POST /v1/daemon/stop", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, nil, nil)
+		w.(http.Flusher).Flush()
+		d.Shutdown()
+	})
 	mux.HandleFunc("GET /v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
 		list, err := d.List(r.Context())
 		reply(w, list, err)

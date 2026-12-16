@@ -64,6 +64,10 @@ make test    # unit tests, race detector
 make e2e     # boots real sandboxes; needs a kernel, Docker and network
 ```
 
+CI runs formatting, vet, the unit tests and both builds (Linux and macOS) on
+every push to `main` and every pull request. It cannot run `make e2e`, which
+boots real VMs, so that one is on you before merging.
+
 `make e2e` currently runs on macOS. Changes to the Linux backend
 (`internal/vmm/cloudhv`) cannot be verified end to end until it is validated
 on a KVM host; say so in the merge commit.

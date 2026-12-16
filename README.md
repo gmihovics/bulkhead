@@ -1,5 +1,7 @@
 # Bulkhead
 
+[![CI](https://github.com/gmihovics/bulkhead/actions/workflows/ci.yml/badge.svg)](https://github.com/gmihovics/bulkhead/actions/workflows/ci.yml)
+
 **MicroVM sandboxes for coding agents: their own kernel, no network card, and a host-side proxy that holds your API keys.**
 
 Bulkhead runs each coding agent in a lightweight VM with its own kernel and a

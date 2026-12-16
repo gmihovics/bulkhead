@@ -23,8 +23,9 @@ granted credentials: anthropic
 > **Status: early.** The macOS backend passes the full end-to-end suite
 > (boot, isolation, egress policy, credential injection, Docker in the VM,
 > crash recovery). The Linux backend (Cloud Hypervisor on KVM) compiles but
-> has not yet booted a guest. The Claude Code template installs and launches;
-> a full session against the Anthropic API has not been part of testing yet.
+> has not yet booted a guest. Claude Code has been run end to end in a
+> sandbox, including an agentic file edit, through OpenCode Go's Anthropic
+> API (see the [example](#credentials)); a direct Anthropic key has not.
 > See [Known limitations](#known-limitations).
 
 ## Why
@@ -243,7 +244,42 @@ Claude template's `LABEL dev.bulkhead.credentials="anthropic"`.
 | `header` | Header to set, replacing any value the guest sent |
 | `valueEnv` | Daemon environment variable holding the secret |
 | `format` | Optional, e.g. `"Bearer %s"` |
-| `guestEnv` | Placeholder variables set in the sandbox so tools think a key exists |
+| `guestEnv` | Variables set in the sandbox: a placeholder so tools think a key exists, plus any non-secret settings the agent needs |
+
+**Example: Claude Code through OpenCode Go.** Any agent works as long as its
+key travels in an HTTPS header. [OpenCode Go](https://opencode.ai/docs/console/go/)
+serves the Anthropic API, so the Claude template can use a Go key instead of
+an Anthropic one. `guestEnv` carries the endpoint and models alongside the
+placeholder token:
+
+```json
+{
+  "name": "opencode-go",
+  "host": "opencode.ai",
+  "header": "Authorization",
+  "format": "Bearer %s",
+  "valueEnv": "OPENCODE_API_KEY",
+  "guestEnv": {
+    "ANTHROPIC_AUTH_TOKEN": "oc_sk_proxy-managed",
+    "ANTHROPIC_BASE_URL": "https://opencode.ai/inference/go/anthropic",
+    "ANTHROPIC_MODEL": "glm-5.3",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "glm-5.3",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "kimi-k3.1-pro",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "hy4-flash"
+  }
+}
+```
+
+```sh
+read -rs "OPENCODE_API_KEY?OpenCode Go key: " && export OPENCODE_API_KEY
+bulkhead daemon
+# in another terminal, in your project:
+bulkhead run claude --user agent --credential opencode-go
+```
+
+An explicit `--credential` replaces the one the image declares. Claude Code
+warns that it does not know these models' context windows; the warning is
+harmless.
 
 **How HTTPS is handled.** Traffic to hosts without a granted credential is
 tunnelled end to end: the proxy sees only the hostname, and the guest sees the

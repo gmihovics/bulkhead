@@ -103,6 +103,23 @@ lost.
 - **Workspace is the only shared filesystem.** One host directory, mounted at
   the same absolute path so tool output paths match the host.
 
+## Secrets
+
+- **Storage.** `secrets.db` (SQLite) holds each value encrypted with
+  AES-256-GCM under a random data key, with the secret's name as associated
+  data so ciphertexts cannot be swapped between rows. The data key is stored
+  only wrapped by unlock methods: a random key in the macOS Keychain
+  (this-device-only), a key file (HKDF), or a passphrase (Argon2id).
+- **Resolution.** Only the daemon unlocks the store and reads the
+  environment. It resolves the values of a sandbox's granted credentials
+  (formatted into header values) and nothing else.
+- **Delivery.** A new supervisor gets those values on an inherited pipe and
+  starts with an allowlisted environment (`PATH`, `HOME`, locale, temp dir).
+  Later changes (grant, revoke, rotate, delete, unlock) are pushed over its
+  control socket (`PUT /secrets`). While the store is locked, store-backed
+  values are marked keep, so running sandboxes are not stripped of them.
+- **Never out.** The API accepts values but has no way to return one.
+
 ## Components
 
 | Path | Role |
@@ -159,26 +176,23 @@ process group.
 
 Roughly in priority order for running this on cloud hosts:
 
-1. **Secrets are snapshotted at start.** A supervisor inherits the daemon's
-   environment when it starts, so changing a secret in the daemon's
-   environment reaches a sandbox only after `bulkhead stop`/`bulkhead start`.
-2. **Linux backend unvalidated.** The vz backend runs the full e2e suite on
+1. **Linux backend unvalidated.** The vz backend runs the full e2e suite on
    macOS; Cloud Hypervisor has only been compiled. Validate on a KVM host.
    Watch `Pdeathsig`, which Linux ties to the spawning thread rather than
    the process.
-3. **Jailer.** Run the VMM and virtiofsd under a dedicated uid, in their own
+2. **Jailer.** Run the VMM and virtiofsd under a dedicated uid, in their own
    mount/pid namespaces with seccomp, as Firecracker's jailer does.
-4. **Resource limits.** Disk quotas (resize per sandbox), cgroup limits for VMM
+3. **Resource limits.** Disk quotas (resize per sandbox), cgroup limits for VMM
    processes, CPU pinning.
-5. **Snapshots / fast start.** Cloud Hypervisor snapshot/restore of a booted
+4. **Snapshots / fast start.** Cloud Hypervisor snapshot/restore of a booted
    template to bring start time from ~1s to ~100ms; Docker data on a separate
    persistent disk so the rootfs can reset.
-6. **Policy UX.** Live `bulkhead policy` edits, revocation and denial review are
+5. **Policy UX.** Live `bulkhead policy` edits, revocation and denial review are
    done. Remaining: interactive approve-on-deny prompts, and cutting
    in-flight plain-HTTP responses on revoke (only CONNECT streams are cut).
-7. **Secrets.** Per-sandbox grants are done. Remaining: pull secrets from a
-   secret manager instead of the daemon environment, and the
-   name-constrained CA above.
-8. **Remote control plane.** TLS + authn on the API so the CLI can drive a
+6. **Secrets.** The encrypted store, per-sandbox grants and least-privilege
+   delivery are done. Remaining: Linux Secret Service and cloud KMS unlock
+   methods, and the name-constrained CA above.
+7. **Remote control plane.** TLS + authn on the API so the CLI can drive a
    fleet of hosts; scheduling sandboxes across them.
-9. **Port forwarding** for dev servers (host listener → vsock → guest port).
+8. **Port forwarding** for dev servers (host listener → vsock → guest port).

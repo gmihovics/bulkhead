@@ -145,17 +145,20 @@ Any OCI image works: `bulkhead image build deb debian:bookworm-slim`.
       "name": "anthropic",
       "host": "api.anthropic.com",
       "header": "x-api-key",
-      "valueEnv": "ANTHROPIC_API_KEY",
+      "secret": "anthropic",
       "guestEnv": { "ANTHROPIC_API_KEY": "sk-ant-proxy-managed" }
     }
   ]
 }
 ```
 
-**5. Start the daemon** with your real key in *its* environment:
+**5. Start the daemon and store your key.** The key goes into Bulkhead's
+encrypted secret store (on macOS it is unlocked by your Keychain; you are
+prompted for the value, which is not echoed):
 
 ```sh
-ANTHROPIC_API_KEY=sk-ant-... bulkhead daemon
+bulkhead daemon                     # in its own terminal for now
+bulkhead secret set anthropic
 ```
 
 **6. Run an agent** in your project:
@@ -226,8 +229,9 @@ the same CDN.
 
 ### Credentials
 
-Credentials are defined in `config.json`; `valueEnv` names a variable in the
-**daemon's** environment. Sandboxes get **no credentials unless granted**:
+Credentials are defined in `config.json`. Each takes its value from the
+encrypted secret store (`"secret"`) or from the daemon's environment
+(`"valueEnv"`). Sandboxes get **no credentials unless granted**:
 
 ```sh
 bulkhead credential ls                       # configured, and whether the daemon has each secret
@@ -245,7 +249,8 @@ Claude template's `LABEL dev.bulkhead.credentials="anthropic"`.
 | `name` | What sandboxes are granted by |
 | `host` | Exact host to inject into (wildcards are refused for secrets) |
 | `header` | Header to set, replacing any value the guest sent |
-| `valueEnv` | Daemon environment variable holding the secret |
+| `secret` | Name of a secret in the encrypted store (`bulkhead secret set NAME`) |
+| `valueEnv` | Or: daemon environment variable holding the value |
 | `format` | Optional, e.g. `"Bearer %s"` |
 | `guestEnv` | Variables set in the sandbox: a placeholder so tools think a key exists, plus any non-secret settings the agent needs |
 
@@ -261,7 +266,7 @@ placeholder token:
   "host": "opencode.ai",
   "header": "Authorization",
   "format": "Bearer %s",
-  "valueEnv": "OPENCODE_API_KEY",
+  "secret": "opencode-go",
   "guestEnv": {
     "ANTHROPIC_AUTH_TOKEN": "oc_sk_proxy-managed",
     "ANTHROPIC_BASE_URL": "https://opencode.ai/inference/go/anthropic",
@@ -274,15 +279,43 @@ placeholder token:
 ```
 
 ```sh
-read -rs "OPENCODE_API_KEY?OpenCode Go key: " && export OPENCODE_API_KEY
-bulkhead daemon
-# in another terminal, in your project:
+bulkhead secret set opencode-go          # prompts for the key, without echo
 bulkhead run claude --user agent --credential opencode-go
 ```
 
 An explicit `--credential` replaces the one the image declares. Claude Code
 warns that it does not know these models' context windows; the warning is
 harmless.
+
+### Secrets
+
+Secret values live in `~/.bulkhead/secrets.db`, encrypted with AES-256-GCM.
+The data key that encrypts them is itself stored only encrypted by one or
+more **unlock methods**:
+
+| Method | For | Unlocks |
+| --- | --- | --- |
+| `--keychain` | macOS desktops (the default there) | automatically, with your login |
+| `--key-file PATH` | headless hosts; a service manager supplies the file | automatically at daemon start (`BULKHEAD_KEY_FILE` overrides the recorded path) |
+| `--passphrase` | hosts you unlock by hand | `bulkhead secret unlock` |
+
+```sh
+bulkhead secret init --keychain --passphrase   # two ways in: one is a backup
+bulkhead secret set NAME                       # prompt; or pipe it in, or --from-env VAR
+bulkhead secret ls                             # names, last update, which credentials use them
+bulkhead secret rm NAME
+bulkhead secret lock | unlock
+bulkhead secret add-method --passphrase | remove-method keychain
+```
+
+Values can be written but never read back through the CLI or API. Changes
+apply to running sandboxes immediately: a rotated value is used by the next
+request, and a deleted one stops being injected. While the store is locked,
+running sandboxes keep the values they already hold.
+
+Only the sandboxes granted a credential ever receive its value, and only in
+their host-side supervisor, which gets it over a private pipe and starts
+with a scrubbed environment; the daemon's environment is never passed on.
 
 **How HTTPS is handled.** Traffic to hosts without a granted credential is
 tunnelled end to end: the proxy sees only the hostname, and the guest sees the
@@ -337,8 +370,11 @@ Linux; override with `BULKHEAD_HOME`):
 
 - **Linux is unvalidated.** The Cloud Hypervisor backend has not booted a
   guest yet; macOS is the tested platform.
-- **Secrets are read when a sandbox starts.** A sandbox keeps the secrets
-  the daemon had at that moment; restart the sandbox after changing one.
+- **Env-var credentials follow the daemon's environment.** If the daemon is
+  restarted without a variable, running sandboxes stop receiving that value;
+  the secret store avoids this.
+- **No keyring or cloud KMS unlock yet.** Linux hosts use a key file or a
+  passphrase; the Secret Service keyring and cloud KMS are planned.
 - **Domain fronting is only partly blocked.** On port 443 the proxy refuses
   tunnels whose TLS server name differs from the CONNECT host, and on
   credentialed hosts it refuses requests whose `Host` header does. It cannot

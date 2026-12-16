@@ -211,6 +211,9 @@ export interface EgressEntry {
 export const api = {
   daemon: () => apiJSON<DaemonStatus>('GET', '/v1/daemon'),
   daemonLog: (lines: number) => apiText(`/v1/daemon/logs?lines=${lines}`),
+  /** Replaces the daemon with the binary on disk; resolves to the new pid. */
+  restartDaemon: async () => (await apiJSON<DaemonStatus>('POST', '/v1/daemon/restart')).pid,
+  stopDaemon: () => apiJSON<void>('POST', '/v1/daemon/stop'),
 
   sandboxes: () => apiJSON<Sandbox[]>('GET', '/v1/sandboxes'),
   sandbox: (name: string) => apiJSON<Sandbox>('GET', `/v1/sandboxes/${enc(name)}`),

@@ -75,7 +75,7 @@ func TestWebUI(t *testing.T) {
 		{"GET", "/api/v1/sandboxes", "", "", 401},
 		{"GET", "/api/v1/sandboxes", "wrong", "", 401},
 		{"GET", "/api/v1/sandboxes", token, "attacker.example:" + u.Port(), 421},
-		{"POST", "/api/v1/daemon/stop", token, "", 404},
+		{"POST", "/api/v1/sandboxes/x/exec", token, "", 404},
 		{"POST", "/api/v1/secrets/methods", token, "", 404},
 		{"DELETE", "/api/v1/sandboxes/..%2Fimages", token, "", 400},
 		{"GET", "/api/v1/sandboxes", token, "", 200},
@@ -88,10 +88,7 @@ func TestWebUI(t *testing.T) {
 	if _, err := os.Stat(testStore.ImageDir(imageName)); err != nil {
 		t.Errorf("image directory damaged: %v", err)
 	}
-	// The daemon is still there after the refused stop.
-	if code, _ := call("GET", "/api/v1/daemon", token, ""); code != 200 {
-		t.Errorf("daemon gone after a refused stop: %d", code)
-	}
+
 	// The page itself, when the UI was built (make web).
 	if code, body := call("GET", "/", "", ""); code != 200 && code != 503 {
 		t.Errorf("GET / = %d %s", code, body)

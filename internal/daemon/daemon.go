@@ -54,6 +54,7 @@ type Daemon struct {
 	exe       string // this binary, run as `bulkhead supervise`
 	secrets   *secrets.Store
 	startedAt time.Time
+	takeover  bool // started by Restart: wait for the old daemon's lock
 
 	// shutdown stops Serve; set while it runs.
 	shutdownMu sync.Mutex

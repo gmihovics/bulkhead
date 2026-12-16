@@ -395,9 +395,14 @@ Only CA certificates are accepted. A missing or invalid file fails
 bulkhead daemon start          # in the background; does nothing if running
 bulkhead daemon status         # pid, uptime, sandboxes, secret store, credentials
 bulkhead daemon logs [-f]      # ~/.bulkhead/daemon.log
+bulkhead daemon restart        # after an upgrade: the binary on disk takes over
 bulkhead daemon stop
 bulkhead daemon run [--debug]  # in the foreground, logging to stderr
 ```
+
+`daemon restart` starts the new daemon first and only stops the old one
+once the new one has initialized, so a broken build leaves the old daemon
+running.
 
 `daemon start` passes on the environment of the shell it runs in, which
 `valueEnv` credentials read. Only one daemon runs per state directory.
@@ -412,7 +417,9 @@ even with no daemon running. `bulkhead stop` is what stops a sandbox.
 `bulkhead-web` is a separate program that serves a browser UI for the
 daemon: status, sandboxes (create, start, stop, remove), egress policy with
 the live allow/deny log, credentials (add, edit, delete) and grants, secrets
-(add, replace, delete, lock, unlock) and logs. It talks only to the daemon's socket.
+(add, replace, delete, lock, unlock), logs, and restarting or stopping the
+daemon. It talks only to the daemon's socket, so it cannot start a stopped
+daemon.
 
 ```sh
 make web                       # builds the UI (needs Node.js) and bin/bulkhead-web
@@ -425,7 +432,8 @@ addresses. API calls need the token (as a bearer header, never a cookie),
 and requests for other host names or from other origins are refused, so
 websites cannot reach it through your browser. Secret values can be written
 but never read back. Setting up the store, changing unlock methods (which
-handle the recovery key) and a shell into a sandbox stay in the CLI.
+handle the recovery key), starting the daemon, and a shell into a sandbox
+stay in the CLI.
 
 ### Files
 

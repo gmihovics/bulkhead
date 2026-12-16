@@ -24,7 +24,11 @@ import (
 // until ctx is done or a client asks it to stop. Only one daemon may serve
 // a state directory.
 func (d *Daemon) Serve(ctx context.Context, socketPath string) error {
-	release, err := lockInstance(d.store.DaemonLock())
+	lock := lockInstance
+	if d.takeover {
+		lock = func(path string) (func(), error) { return lockInstanceWaiting(path, takeoverTimeout) }
+	}
+	release, err := lock(d.store.DaemonLock())
 	if err != nil {
 		return err
 	}
@@ -132,6 +136,17 @@ func (d *Daemon) Handler() http.Handler {
 		default:
 			reply(w, nil, fmt.Errorf("%w: unknown log %q (supervisor or console)", ErrInvalid, r.PathValue("log")))
 		}
+	})
+	// Replaces the daemon with the binary on disk; sandboxes are not affected.
+	mux.HandleFunc("POST /v1/daemon/restart", func(w http.ResponseWriter, r *http.Request) {
+		pid, err := d.Restart()
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		reply(w, api.DaemonStatus{PID: pid}, nil)
+		w.(http.Flusher).Flush()
+		d.Shutdown()
 	})
 	// Stops the daemon; running sandboxes are not affected.
 	mux.HandleFunc("POST /v1/daemon/stop", func(w http.ResponseWriter, r *http.Request) {

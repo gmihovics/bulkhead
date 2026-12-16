@@ -54,7 +54,11 @@ socket paths to 104 bytes), so:
   a second one refuses to start instead of replacing the socket.
   `bulkhead daemon start` runs `daemon run` detached (`setsid`), logging to
   `daemon.log`; `daemon stop` uses `POST /v1/daemon/stop`, which lets
-  in-flight requests finish.
+  in-flight requests finish. `POST /v1/daemon/restart` starts the binary on
+  disk with the same arguments and environment, waits for it to report over
+  a pipe that it has initialized, and only then exits; the successor waits
+  for the lock and takes the socket. A successor that fails or does not
+  report within 30 s is killed and the old daemon keeps running.
 - **One supervisor per sandbox** is guaranteed by an exclusive `flock` on
   `sandboxes/<name>/supervisor.lock`, released by the kernel if the
   supervisor dies, so a crashed sandbox can always be started again.
@@ -80,8 +84,8 @@ local port, it listens on loopback only and checks every request: the
 need a per-start bearer token (handed over in the URL fragment, never a
 cookie, so cross-site requests cannot carry it), and any `Origin` must be
 its own. Responses carry a strict CSP and `frame-ancestors 'none'`. Not
-relayed: exec, stopping the daemon, and secret store setup and unlock method
-changes, which handle the recovery key. A daemon older than the UI answers
+relayed: exec, and secret store setup and unlock method changes, which handle
+the recovery key. It can restart and stop the daemon but not start it. A daemon older than the UI answers
 unknown routes with plain-text 404s, which the relay explains as "restart
 the daemon".
 

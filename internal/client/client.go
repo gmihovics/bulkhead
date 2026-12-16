@@ -89,6 +89,14 @@ func (c *Client) DaemonStatus(ctx context.Context) (api.DaemonStatus, error) {
 	return out, c.do(ctx, http.MethodGet, "/v1/daemon", nil, &out)
 }
 
+// RestartDaemon replaces the daemon with the binary on disk and returns
+// the new daemon's pid; running sandboxes are not affected.
+func (c *Client) RestartDaemon(ctx context.Context) (int, error) {
+	var out api.DaemonStatus
+	err := c.do(ctx, http.MethodPost, "/v1/daemon/restart", nil, &out)
+	return out.PID, err
+}
+
 // StopDaemon asks the daemon to exit; running sandboxes keep running.
 func (c *Client) StopDaemon(ctx context.Context) error {
 	return c.do(ctx, http.MethodPost, "/v1/daemon/stop", nil, nil)

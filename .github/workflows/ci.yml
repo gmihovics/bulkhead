@@ -49,7 +49,9 @@ jobs:
 
   macos:
     name: macOS (vet, test, signed CLI)
-    runs-on: macos-latest
+    # Pinned: macos-latest moves to new images, whose capacity can lag (jobs
+    # sat queued until cancelled after macos-latest became macOS 26).
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

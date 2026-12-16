@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -315,6 +316,47 @@ func TestCredentialsNotGrantedByDefault(t *testing.T) {
 	}
 	if got := mustSh(t, other, "curl -s -o /dev/null -w '%{http_code}' https://httpbin.org/get"); got != "200" {
 		t.Errorf("httpbin after grant = %s", got)
+	}
+}
+
+// A VM's clock stops while its host sleeps, and the guest has no NTP. Once
+// it falls behind, TLS through the proxy fails ("certificate is not yet
+// valid"). The agent must pull it back in step with the host.
+func TestGuestClockFollowsHost(t *testing.T) {
+	name := sandbox(t, "", "--allow", "example.com")
+	guestNow := func() int64 {
+		v, err := strconv.ParseInt(mustSh(t, name, "date +%s"), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	skew := func() int64 { return time.Now().Unix() - guestNow() }
+
+	// Simulate a long host sleep: put the guest two hours behind.
+	mustCLI(t, "exec", name, "--exec-user", "root", "--", "sh", "-c", "date -s @$(( $(date +%s) - 7200 )) >/dev/null")
+	if s := skew(); s < 7000 {
+		t.Fatalf("could not skew the guest clock (skew %ds)", s)
+	}
+
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		s := skew()
+		if s >= -2 && s <= 2 {
+			t.Logf("guest clock back in step (skew %ds)", s)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("guest clock still %ds off the host after 20s", s)
+		}
+		time.Sleep(time.Second)
+	}
+	if !strings.Contains(readConsole(t, name), "clock stepped by") {
+		t.Error("the agent should log the clock step")
+	}
+	// The symptom this fixes: TLS works again.
+	if got := mustSh(t, name, "curl -s -o /dev/null -w '%{http_code}' https://example.com/"); got != "200" {
+		t.Errorf("HTTPS after the clock was restored = %s", got)
 	}
 }
 

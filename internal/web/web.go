@@ -11,8 +11,9 @@
 //   - API calls with an Origin header must come from this server's origin.
 //
 // Only an allowlist of daemon routes is relayed. Not relayed: exec (no
-// terminal yet), stopping the daemon, and secret store setup and unlock
-// method changes, which handle the recovery key and stay in the CLI.
+// terminal yet), and secret store setup and unlock method changes, which
+// handle the recovery key and stay in the CLI. The daemon can be restarted
+// and stopped, but not started: this server only talks to its socket.
 package web
 
 import (
@@ -40,6 +41,8 @@ var dist embed.FS
 var Routes = []string{
 	"GET /v1/daemon",
 	"GET /v1/daemon/logs",
+	"POST /v1/daemon/restart",
+	"POST /v1/daemon/stop",
 	"GET /v1/images",
 	"GET /v1/sandboxes",
 	"POST /v1/sandboxes",

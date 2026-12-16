@@ -82,6 +82,27 @@ func TestDaemonLifecycle(t *testing.T) {
 		t.Errorf("logs -n 2 printed %d lines", n)
 	}
 
+	// Restart: a new process takes over; the sandbox is untouched.
+	out = mustCLI(t, "daemon", "restart")
+	newPID := pidIn(t, out)
+	if !strings.Contains(out, "restarted") || newPID == pid {
+		t.Fatalf("restart: %s", out)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for syscall.Kill(pid, 0) == nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("old daemon %d still running after restart", pid)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if st := mustCLI(t, "daemon", "status"); !strings.Contains(st, "pid "+strconv.Itoa(newPID)) || !strings.Contains(st, "1 running") {
+		t.Errorf("status after restart:\n%s", st)
+	}
+	if out := mustCLI(t, "exec", name, "--", "echo", "ok"); strings.TrimSpace(out) != "ok" {
+		t.Errorf("exec after restart: %q", out)
+	}
+	pid = newPID
+
 	if out := mustCLI(t, "daemon", "stop"); !strings.Contains(out, "stopped") {
 		t.Errorf("stop: %s", out)
 	}
@@ -95,7 +116,7 @@ func TestDaemonLifecycle(t *testing.T) {
 		t.Errorf("status after stop: %s", r)
 	}
 	// Sandboxes outlive the daemon.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for {
 		out := strings.TrimSpace(mustCLI(t, "exec", name, "--", "echo", "still"))
 		if out == "still" {

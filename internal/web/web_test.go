@@ -106,7 +106,7 @@ func TestRequestChecks(t *testing.T) {
 		{"wrong token", call{method: "GET", path: "/api/v1/sandboxes", auth: "Bearer nope"}, 401},
 		{"token without scheme", call{method: "GET", path: "/api/v1/sandboxes", auth: token}, 401},
 		{"exec not relayed", call{method: "POST", path: "/api/v1/sandboxes/x/exec"}, 404},
-		{"daemon stop not relayed", call{method: "POST", path: "/api/v1/daemon/stop"}, 404},
+		{"daemon restart", call{method: "POST", path: "/api/v1/daemon/restart"}, 200},
 		{"secret init not relayed", call{method: "POST", path: "/api/v1/secrets/init"}, 404},
 		{"method changes not relayed", call{method: "POST", path: "/api/v1/secrets/methods"}, 404},
 		{"unknown route", call{method: "GET", path: "/api/v2/anything"}, 404},

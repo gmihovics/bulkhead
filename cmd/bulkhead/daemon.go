@@ -41,7 +41,7 @@ func daemonCmd(a *app) *cobra.Command {
 			"start` inherits from the shell it is run in.",
 		Args: cobra.NoArgs,
 	}
-	cmd.AddCommand(daemonRunCmd(), daemonStartCmd(), daemonStopCmd(), daemonStatusCmd(a), daemonLogsCmd())
+	cmd.AddCommand(daemonRunCmd(), daemonStartCmd(), daemonStopCmd(), daemonRestartCmd(), daemonStatusCmd(a), daemonLogsCmd())
 	return cmd
 }
 
@@ -85,6 +85,12 @@ func daemonRunCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Started by `daemon restart`: tell the old daemon we are up.
+			ready, err := d.TakeOver()
+			if err != nil {
+				return err
+			}
+			ready()
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			// Sandboxes have their own supervisors and keep running after
@@ -230,6 +236,47 @@ func daemonStopCmd() *cobra.Command {
 			}
 			fmt.Println("daemon stopped; sandboxes keep running")
 			return nil
+		},
+	}
+}
+
+func daemonRestartCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "restart",
+		Short: "Replace the daemon with the bulkhead binary on disk (after an upgrade)",
+		Long: "Replace the running daemon with a new one from the bulkhead binary on disk,\n" +
+			"with the same flags and environment. Sandboxes are not affected. If the new\n" +
+			"daemon fails to start, the old one keeps running. Either way it logs to\n" +
+			"daemon.log afterwards.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			ctx := cmd.Context()
+			pid, err := c.RestartDaemon(ctx)
+			if err != nil {
+				return err
+			}
+			deadline := time.Now().Add(daemonStartTimeout + 30*time.Second)
+			for {
+				pctx, cancel := context.WithTimeout(ctx, time.Second)
+				st, err := c.DaemonStatus(pctx)
+				cancel()
+				if err == nil && st.PID == pid {
+					fmt.Printf("daemon restarted (pid %d)\n", pid)
+					return nil
+				}
+				if time.Now().After(deadline) {
+					return fmt.Errorf("the new daemon (pid %d) did not answer; see bulkhead daemon logs", pid)
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
 		},
 	}
 }

@@ -4,6 +4,7 @@ import { usePoll } from '../hooks';
 import { duration } from '../format';
 import { href } from '../route';
 import { Section } from '../components/Section';
+import { DaemonControls } from '../components/DaemonControls';
 
 export function Overview() {
   const daemon = usePoll(api.daemon, 5000);
@@ -16,13 +17,16 @@ export function Overview() {
 
   return (
     <SimpleGrid cols={{ base: 1, md: 2 }}>
-      <Section title="Daemon">
+      <Section title="Daemon" actions={<DaemonControls onChange={daemon.refresh} />}>
         {daemon.data && (
           <Stack gap={4}>
             <Text>
               Running, pid {daemon.data.pid}, up {duration(Date.now() - new Date(daemon.data.startedAt).getTime())}
             </Text>
             {daemon.data.build && <Text c="dimmed" size="sm">build {daemon.data.build}</Text>}
+            <Text c="dimmed" size="xs">
+              Restart picks up a new bulkhead binary; sandboxes are not affected.
+            </Text>
           </Stack>
         )}
       </Section>

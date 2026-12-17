@@ -98,6 +98,15 @@ export interface Sandbox {
   user?: string;
   createdAt: string;
   state: State;
+  supervisor?: SupervisorInfo;
+}
+
+export interface SupervisorInfo {
+  pid: number;
+  build?: string;
+  protocol: number;
+  /** Started by an older bulkhead: takes no credential changes until restarted. */
+  outdated: boolean;
 }
 
 export interface Image {

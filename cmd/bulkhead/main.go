@@ -364,11 +364,25 @@ func lsCmd() *cobra.Command {
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(tw, "NAME\tSTATE\tIMAGE\tWORKSPACE\tEGRESS\tCREDENTIALS")
+			var outdated []string
 			for _, sb := range list {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sb.Name, sb.State, sb.Image, orDash(sb.Workspace),
+				state := string(sb.State)
+				if sb.Supervisor != nil && sb.Supervisor.Outdated {
+					state += "*"
+					outdated = append(outdated, sb.Name)
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sb.Name, state, sb.Image, orDash(sb.Workspace),
 					describePolicy(sb.Policy), orDash(strings.Join(sb.Credentials, ",")))
 			}
-			return tw.Flush()
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+			if len(outdated) > 0 {
+				fmt.Printf("\n* started by an older bulkhead: it keeps working with what it has, but takes no\n"+
+					"  credential changes until restarted: bulkhead stop NAME && bulkhead start NAME (%s)\n",
+					strings.Join(outdated, ", "))
+			}
+			return nil
 		},
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/gmihovics/bulkhead/internal/secrets"
 	"github.com/gmihovics/bulkhead/internal/store"
 	"github.com/gmihovics/bulkhead/internal/supervisor"
+	"github.com/gmihovics/bulkhead/internal/version"
 )
 
 // KeyFileEnv points the daemon at a key file for unlocking the secret store
@@ -213,7 +214,18 @@ func (d *Daemon) tryPushSecrets(ctx context.Context, name string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	err = d.supervisor(name).PushSecrets(ctx, d.sandboxSecrets(sb, cfg))
+	sup := d.supervisor(name)
+	st, err := sup.Status(ctx)
+	switch {
+	case errors.Is(err, supervisor.ErrNotRunning):
+		return nil
+	case err != nil:
+		return err
+	case st.Protocol != version.SupervisorProtocol:
+		// It could not decode the update; it keeps what it holds.
+		return supervisor.ErrOutdated
+	}
+	err = sup.PushSecrets(ctx, d.sandboxSecrets(sb, cfg))
 	if errors.Is(err, supervisor.ErrNotRunning) {
 		return nil
 	}

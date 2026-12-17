@@ -18,6 +18,7 @@ import (
 	"github.com/gmihovics/bulkhead/internal/logtail"
 	"github.com/gmihovics/bulkhead/internal/netutil"
 	"github.com/gmihovics/bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/version"
 )
 
 // Serve runs the control API on a unix socket that only the owner can use,
@@ -67,7 +68,7 @@ func (d *Daemon) Serve(ctx context.Context, socketPath string) error {
 			srv.Close()
 		}
 	}()
-	d.log.Info("listening", "socket", socketPath, "pid", os.Getpid(), "build", build())
+	d.log.Info("listening", "socket", socketPath, "pid", os.Getpid(), "build", version.Build())
 	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -80,7 +81,7 @@ func (d *Daemon) Serve(ctx context.Context, socketPath string) error {
 func (d *Daemon) Status() api.DaemonStatus {
 	d.shutdownMu.Lock()
 	defer d.shutdownMu.Unlock()
-	return api.DaemonStatus{PID: os.Getpid(), StartedAt: d.startedAt, Build: build(), Home: d.store.Root}
+	return api.DaemonStatus{PID: os.Getpid(), StartedAt: d.startedAt, Build: version.Build(), Home: d.store.Root}
 }
 
 // Shutdown makes Serve return once in-flight requests finish.

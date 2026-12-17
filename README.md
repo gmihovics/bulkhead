@@ -309,11 +309,15 @@ Secret values live in `~/.bulkhead/secrets.db`, encrypted with AES-256-GCM.
 Each secret is **sent only to the hosts it was stored with**, whatever a
 credential says: a credential pointed at another host, by mistake or by
 something that can edit `config.json` or reach the daemon, gets nothing.
-The hosts change only by entering the value again:
+Adding a host takes the value again; removing one does not, since that can
+only narrow where it goes:
 
 ```sh
 bulkhead secret set opencode-go                       # new: hosts of the credentials naming it
 bulkhead secret set opencode-go --host opencode.ai    # explicit; replaces the hosts
+bulkhead secret hosts opencode-go                     # list
+bulkhead secret hosts opencode-go --add a.example,b.example   # asks for the value
+bulkhead secret hosts opencode-go --remove b.example          # no value needed
 ```
 
 The data key that encrypts them is itself stored only encrypted by one or

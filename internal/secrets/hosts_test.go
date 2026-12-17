@@ -115,3 +115,38 @@ func TestUpgradeAndBind(t *testing.T) {
 		t.Errorf("second Bind: %v; hosts must change only with the value", err)
 	}
 }
+
+func TestRemoveHosts(t *testing.T) {
+	s := openStore(t, filepath.Join(t.TempDir(), "secrets.db"))
+	if err := s.Init(newKeyFile(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set("k", []byte("v"), []string{"a.example", "b.example", "c.example"}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := s.List()
+	left, err := s.RemoveHosts("k", []string{"B.example", "c.example"})
+	if err != nil || !slices.Equal(left, []string{"a.example"}) {
+		t.Fatalf("RemoveHosts = %v, %v", left, err)
+	}
+	got, err := s.Get("k")
+	if err != nil || string(got.Value) != "v" || !slices.Equal(got.Hosts, []string{"a.example"}) {
+		t.Fatalf("after removing: %q %v %v", got.Value, got.Hosts, err)
+	}
+	if after, _ := s.List(); !after[0].UpdatedAt.Equal(before[0].UpdatedAt) {
+		t.Error("removing hosts must not look like a value update")
+	}
+	if _, err := s.RemoveHosts("k", []string{"a.example"}); !errors.Is(err, ErrNoHosts) {
+		t.Errorf("removing the last host: %v", err)
+	}
+	if _, err := s.RemoveHosts("k", []string{"z.example"}); !errors.Is(err, ErrNoSuchHost) {
+		t.Errorf("removing a host it does not have: %v", err)
+	}
+	if _, err := s.RemoveHosts("missing", []string{"a.example"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing secret: %v", err)
+	}
+	s.Lock()
+	if _, err := s.RemoveHosts("k", []string{"a.example"}); !errors.Is(err, ErrLocked) {
+		t.Errorf("locked: %v", err)
+	}
+}

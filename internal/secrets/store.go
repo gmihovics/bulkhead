@@ -35,6 +35,7 @@ var (
 	ErrWrongKey       = errors.New("key does not unlock this secret store")
 	ErrNoHosts        = errors.New("a secret needs at least one host it may be sent to")
 	ErrBound          = errors.New("secret already has hosts; set its value again to change them")
+	ErrNoSuchHost     = errors.New("no such host")
 )
 
 const dekSize = 32 // AES-256
@@ -435,9 +436,41 @@ func (s *Store) Get(name string) (Secret, error) {
 	return Secret{Value: v, Hosts: hosts}, nil
 }
 
+// RemoveHosts narrows the hosts a secret may be sent to and returns the
+// remaining ones. Unlike adding a host, this needs no value: it can only
+// reduce where the secret goes. It refuses to remove the last host (delete
+// the secret instead) or a host the secret does not have.
+func (s *Store) RemoveHosts(name string, remove []string) ([]string, error) {
+	remove, err := canonicalHosts(remove)
+	if err != nil {
+		return nil, err
+	}
+	sec, err := s.Get(name)
+	if err != nil {
+		return nil, err
+	}
+	if sec.Hosts == nil {
+		return nil, fmt.Errorf("secret %s has no hosts yet; set it again with --host", name)
+	}
+	for _, h := range remove {
+		if !slices.Contains(sec.Hosts, h) {
+			return nil, fmt.Errorf("%w: secret %s is not sent to %s", ErrNoSuchHost, name, h)
+		}
+	}
+	left := slices.DeleteFunc(slices.Clone(sec.Hosts), func(h string) bool { return slices.Contains(remove, h) })
+	if len(left) == 0 {
+		return nil, fmt.Errorf("%w: that would leave secret %s with no hosts; delete it instead", ErrNoHosts, name)
+	}
+	dek, err := s.key()
+	if err != nil {
+		return nil, err
+	}
+	return left, s.write(dek, name, sec.Value, left, false)
+}
+
 // Bind gives hosts to a secret stored before secrets had them. It is the
-// one-time upgrade of such secrets; afterwards hosts change only with the
-// value (Set).
+// one-time upgrade of such secrets; afterwards hosts are added only with
+// the value (Set) and removed with RemoveHosts.
 func (s *Store) Bind(name string, hosts []string) error {
 	hosts, err := canonicalHosts(hosts)
 	if err != nil {

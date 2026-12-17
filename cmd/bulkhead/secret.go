@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -36,7 +37,7 @@ func secretCmd() *cobra.Command {
 			"unlock methods later.",
 	}
 	cmd.AddCommand(secretLsCmd(), secretSetCmd(), secretRmCmd(), secretInitCmd(),
-		secretUnlockCmd(), secretLockCmd(), secretRotateRecoveryKeyCmd(),
+		secretHostsCmd(), secretUnlockCmd(), secretLockCmd(), secretRotateRecoveryKeyCmd(),
 		secretAddMethodCmd(), secretRemoveMethodCmd())
 	return cmd
 }
@@ -311,18 +312,9 @@ func secretSetCmd() *cobra.Command {
 				}
 			}
 
-			var value string
-			if fromEnv != "" {
-				v, ok := os.LookupEnv(fromEnv)
-				if !ok || v == "" {
-					return fmt.Errorf("$%s is not set", fromEnv)
-				}
-				value = v
-			} else if value, err = readSecretValue("Value for " + name + ": "); err != nil {
+			value, err := secretValue(name, fromEnv)
+			if err != nil {
 				return err
-			}
-			if value == "" {
-				return errors.New("empty value; nothing stored")
 			}
 			res, err := c.SetSecret(ctx, name, value, hosts)
 			if err != nil {
@@ -339,7 +331,98 @@ func secretSetCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&fromEnv, "from-env", "", "read the value from this environment variable")
-	cmd.Flags().StringArrayVar(&hosts, "host", nil, "a host the secret may be sent to (repeat for several; replaces the current hosts)")
+	cmd.Flags().StringSliceVar(&hosts, "host", nil, "hosts the secret may be sent to, replacing the current ones (repeat, or separate with commas)")
+	return cmd
+}
+
+// secretValue reads a secret's value from an environment variable or the
+// user (prompt, or stdin).
+func secretValue(name, fromEnv string) (string, error) {
+	if fromEnv != "" {
+		v, ok := os.LookupEnv(fromEnv)
+		if !ok || v == "" {
+			return "", fmt.Errorf("$%s is not set", fromEnv)
+		}
+		return v, nil
+	}
+	v, err := readSecretValue("Value for " + name + ": ")
+	if err != nil {
+		return "", err
+	}
+	if v == "" {
+		return "", errors.New("empty value; nothing stored")
+	}
+	return v, nil
+}
+
+func secretHostsCmd() *cobra.Command {
+	var add, remove []string
+	var fromEnv string
+	cmd := &cobra.Command{
+		Use:   "hosts NAME",
+		Short: "Show, add or remove the hosts a secret may be sent to",
+		Long: "Show, add or remove the hosts a secret may be sent to.\n\n" +
+			"Adding a host asks for the secret's value: only someone who knows it may\n" +
+			"widen where it goes. Removing one does not, since it can only narrow it;\n" +
+			"the last host cannot be removed (delete the secret instead). Sandboxes\n" +
+			"using it are updated at once.",
+		Example: "  bulkhead secret hosts github\n" +
+			"  bulkhead secret hosts github --add uploads.github.com,api.github.com\n" +
+			"  bulkhead secret hosts github --remove uploads.github.com",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			ctx := cmd.Context()
+			st, err := c.SecretsStatus(ctx)
+			if err != nil {
+				return err
+			}
+			i := slices.IndexFunc(st.Secrets, func(s api.SecretInfo) bool { return s.Name == name })
+			if i < 0 {
+				return fmt.Errorf("no secret %q", name)
+			}
+			current := st.Secrets[i].Hosts
+			var res api.SecretsResult
+			switch {
+			case len(add) > 0:
+				// Widening: needs the value. Applies the removals too.
+				hosts := slices.DeleteFunc(append(slices.Clone(current), add...), func(h string) bool {
+					return slices.ContainsFunc(remove, func(r string) bool { return strings.EqualFold(r, h) })
+				})
+				if len(hosts) == 0 {
+					return errors.New("that would leave no hosts")
+				}
+				value, err := secretValue(name, fromEnv)
+				if err != nil {
+					return err
+				}
+				if res, err = c.SetSecret(ctx, name, value, hosts); err != nil {
+					return err
+				}
+			case len(remove) > 0:
+				if res, err = c.RemoveSecretHosts(ctx, name, remove); err != nil {
+					return err
+				}
+			default:
+				if current == nil {
+					fmt.Printf("%s has no hosts yet; add one with --add\n", name)
+					return nil
+				}
+				fmt.Println(strings.Join(current, "\n"))
+				return nil
+			}
+			fmt.Printf("%s is sent only to %s\n", name, strings.Join(res.Hosts, ", "))
+			printWarnings(res.Warnings)
+			return nil
+		},
+	}
+	cmd.Flags().StringSliceVar(&add, "add", nil, "hosts to add (repeat, or separate with commas); asks for the value")
+	cmd.Flags().StringSliceVar(&remove, "remove", nil, "hosts to remove (repeat, or separate with commas)")
+	cmd.Flags().StringVar(&fromEnv, "from-env", "", "with --add, read the value from this environment variable")
 	return cmd
 }
 

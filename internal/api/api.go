@@ -109,6 +109,13 @@ type MethodChange struct {
 	Remove      string       `json:"remove,omitempty"` // keychain, keyfile, passphrase or recovery-key
 }
 
+// SecretHostsChange removes hosts a secret may be sent to. Adding hosts
+// takes the value (SecretValue), so only someone who knows it can widen
+// where it goes.
+type SecretHostsChange struct {
+	Remove []string `json:"remove"`
+}
+
 // SecretValue sets a secret. It is only ever sent to the daemon.
 type SecretValue struct {
 	Value string `json:"value"`

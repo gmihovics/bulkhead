@@ -155,7 +155,8 @@ lost.
   whoever can define credentials could otherwise point one at a host they
   control and collect the secret without ever reading it. Each secret
   records the hosts it may be sent to, chosen by whoever enters its value;
-  changing them requires entering the value again. The daemon resolves a
+  adding one requires entering the value again (removing one does not: it can
+  only narrow where the secret goes, and the last host cannot be removed). The daemon resolves a
   secret only for a credential whose host is among them, and delivers each
   value with that host; the supervisor, which reads `config.json` itself,
   injects it only there, so editing the file behind a running sandbox

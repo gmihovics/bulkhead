@@ -302,6 +302,30 @@ func TestCredentialManagement(t *testing.T) {
 		t.Errorf("editing an env credential must be refused: %s", r)
 	}
 
+	// Hosts: listing and removing need no value, adding does.
+	if out := strings.TrimSpace(mustCLI(t, "secret", "hosts", "e2e-cm-secret")); out != "httpbin.org" {
+		t.Errorf("secret hosts = %q", out)
+	}
+	if r := cli(t, "", "secret", "hosts", "e2e-cm-secret", "--add", "postman-echo.com"); r.code == 0 {
+		t.Errorf("adding a host without the value must fail: %s", r)
+	}
+	if out := mustCLIIn(t, "cm-1\n", "secret", "hosts", "e2e-cm-secret", "--add", "postman-echo.com,example.org"); !strings.Contains(out, "example.org, httpbin.org, postman-echo.com") {
+		t.Errorf("after adding two hosts:\n%s", out)
+	}
+	if out := mustCLI(t, "credential", "ls"); strings.Contains(out, "e2e-evil: ") {
+		t.Errorf("e2e-evil should be available once its host is allowed:\n%s", out)
+	}
+	if out := mustCLI(t, "secret", "hosts", "e2e-cm-secret", "--remove", "postman-echo.com", "--remove", "example.org"); !strings.Contains(out, "sent only to httpbin.org") {
+		t.Errorf("after removing:\n%s", out)
+	}
+	if out := mustCLI(t, "credential", "ls"); !strings.Contains(out, "e2e-evil: secret e2e-cm-secret may only be sent to httpbin.org") {
+		t.Errorf("e2e-evil should be unavailable again:\n%s", out)
+	}
+	if r := cli(t, "", "secret", "hosts", "e2e-cm-secret", "--remove", "httpbin.org"); r.code == 0 || !strings.Contains(r.stderr, "no hosts") {
+		t.Errorf("removing the last host must be refused: %s", r)
+	}
+	waitForKey(t, name, "K cm-1")
+
 	// Deleting one in use needs --force, which revokes it at once.
 	if r := cli(t, "", "credential", "rm", "e2e-cm"); r.code == 0 || !strings.Contains(r.stderr, name) {
 		t.Errorf("deleting a granted credential must be refused, naming the sandbox: %s", r)

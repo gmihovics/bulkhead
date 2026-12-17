@@ -108,7 +108,8 @@ func secretHosts(hosts []string) ([]string, error) {
 		}
 		out = append(out, n)
 	}
-	return out, nil
+	slices.Sort(out) // as the store keeps them
+	return slices.Compact(out), nil
 }
 
 // bindLegacySecrets gives hosts to secrets stored before secrets had them:
@@ -452,6 +453,25 @@ func (d *Daemon) SetSecret(ctx context.Context, name string, value []byte, hosts
 	return api.SecretsResult{Hosts: hosts, Warnings: d.pushAll(ctx, usesSecret(name))}, nil
 }
 
+// RemoveSecretHosts narrows where a secret may be sent; it needs no value,
+// since it can only reduce exposure. Running sandboxes whose credentials
+// pointed at a removed host stop receiving the value at once.
+func (d *Daemon) RemoveSecretHosts(ctx context.Context, name string, remove []string) (api.SecretsResult, error) {
+	if len(remove) == 0 {
+		return api.SecretsResult{}, fmt.Errorf("%w: name the hosts to remove", ErrInvalid)
+	}
+	remove, err := secretHosts(remove)
+	if err != nil {
+		return api.SecretsResult{}, err
+	}
+	left, err := d.secrets.RemoveHosts(name, remove)
+	if err != nil {
+		return api.SecretsResult{}, secretsErr(err)
+	}
+	d.log.Info("secret hosts removed", "name", name, "removed", remove, "hosts", left)
+	return api.SecretsResult{Hosts: left, Warnings: d.pushAll(ctx, usesSecret(name))}, nil
+}
+
 // defaultHosts are a secret's current hosts, or those of the credentials
 // that name it.
 func (d *Daemon) defaultHosts(name string) ([]string, error) {
@@ -505,6 +525,7 @@ func secretsErr(err error) error {
 	case errors.Is(err, secrets.ErrNotInitialized):
 		return fmt.Errorf("%w: secret store is not set up; run `bulkhead secret init`", ErrInvalid)
 	case errors.Is(err, secrets.ErrInitialized), errors.Is(err, secrets.ErrWrongKey),
+		errors.Is(err, secrets.ErrNoHosts), errors.Is(err, secrets.ErrNoSuchHost),
 		errors.Is(err, secrets.ErrRecoveryKeyMalformed), errors.Is(err, secrets.ErrRecoveryKeyChecksum):
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	default:

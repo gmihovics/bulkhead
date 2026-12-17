@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Badge, Button, Code, Group, Modal, PasswordInput, SegmentedControl, Stack, Table, TagsInput, Text, TextInput } from '@mantine/core';
+import { ActionIcon, Alert, Badge, Button, Code, Group, Modal, PasswordInput, SegmentedControl, Stack, Table, TagsInput, Text, TextInput } from '@mantine/core';
 import { api, type SecretInfo, type SecretsStatus, type UnlockMethod } from '../api';
 import { errorMessage, notifyWarnings, useAction, usePoll } from '../hooks';
 import { ago, dateTime } from '../format';
@@ -12,6 +12,8 @@ export function Secrets() {
   const [setting, setSetting] = useState<string | null>(null); // '' for a new secret
   const [deleting, setDeleting] = useState<SecretInfo>();
   const [unlocking, setUnlocking] = useState(false);
+  const [addingHosts, setAddingHosts] = useState<SecretInfo>();
+  const [removingHost, setRemovingHost] = useState<{ secret: SecretInfo; host: string }>();
   const [busy, run] = useAction();
 
   if (st.error !== undefined) return <Alert color="red">{errorMessage(st.error)}</Alert>;
@@ -76,10 +78,26 @@ export function Secrets() {
                   <Table.Td>{sec.name}</Table.Td>
                   <Table.Td>
                     {sec.hosts ? (
-                      sec.hosts.join(', ')
+                      <Group gap={4}>
+                        {sec.hosts.map((h) => (
+                          <Badge
+                            key={h}
+                            variant="light"
+                            rightSection={
+                              sec.hosts!.length > 1 && (
+                                <ActionIcon size="xs" variant="transparent" aria-label={`Remove ${h} from ${sec.name}`} onClick={() => setRemovingHost({ secret: sec, host: h })}>
+                                  ×
+                                </ActionIcon>
+                              )
+                            }
+                          >
+                            {h}
+                          </Badge>
+                        ))}
+                      </Group>
                     ) : (
                       <Text c="orange" size="sm">
-                        no hosts: replace it to choose
+                        no hosts: add one
                       </Text>
                     )}
                   </Table.Td>
@@ -87,6 +105,9 @@ export function Secrets() {
                   <Table.Td>{sec.usedBy?.join(', ') || <Text c="dimmed" size="sm">not used</Text>}</Table.Td>
                   <Table.Td>
                     <Group gap="xs" justify="flex-end">
+                      <Button size="xs" variant="light" onClick={() => setAddingHosts(sec)}>
+                        Add hosts
+                      </Button>
                       <Button size="xs" variant="light" onClick={() => setSetting(sec.name)}>
                         Replace
                       </Button>
@@ -109,6 +130,8 @@ export function Secrets() {
         onSaved={st.refresh}
       />
       <DeleteSecret secret={deleting} onClose={() => setDeleting(undefined)} onDeleted={st.refresh} />
+      <AddHosts secret={addingHosts} locked={s.locked} onClose={() => setAddingHosts(undefined)} onSaved={st.refresh} />
+      <RemoveHost target={removingHost} onClose={() => setRemovingHost(undefined)} onRemoved={st.refresh} />
       <Unlock status={s} opened={unlocking} onClose={() => setUnlocking(false)} onUnlocked={st.refresh} />
     </>
   );
@@ -181,6 +204,80 @@ function SetSecret({
           </Button>
           <Button loading={busy} disabled={!target || !!nameError || !value || locked} onClick={save}>
             Save
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
+function AddHosts({ secret, locked, onClose, onSaved }: { secret?: SecretInfo; locked: boolean; onClose: () => void; onSaved: () => void }) {
+  const [hosts, setHosts] = useState<string[]>([]);
+  const [value, setValue] = useState('');
+  const [busy, run] = useAction();
+  const close = () => {
+    setHosts([]);
+    setValue('');
+    onClose();
+  };
+  const save = async () => {
+    if (!secret) return;
+    const all = [...(secret.hosts ?? []), ...hosts];
+    const ok = await run(async () => notifyWarnings((await api.setSecret(secret.name, value, all)).warnings), `${secret.name} may now go to ${hosts.join(', ')}`);
+    if (ok) {
+      close();
+      onSaved();
+    }
+  };
+  return (
+    <Modal opened={secret !== undefined} onClose={close} title={`Add hosts to ${secret?.name ?? ''}`}>
+      <Stack>
+        {locked && <Alert color="yellow">The store is locked; unlock it first.</Alert>}
+        <Text size="sm">
+          Sent only to: {secret?.hosts?.join(', ') || 'no hosts yet'}. Adding hosts widens where it may go, so it needs
+          the secret's value.
+        </Text>
+        <TagsInput label="Hosts to add" placeholder="api.example.com" value={hosts} onChange={setHosts} data-autofocus />
+        <PasswordInput label="Value" description="The current value, or a new one" value={value} onChange={(e) => setValue(e.currentTarget.value)} autoComplete="off" />
+        <Group justify="flex-end">
+          <Button variant="default" onClick={close}>
+            Cancel
+          </Button>
+          <Button loading={busy} disabled={hosts.length === 0 || !value || locked} onClick={save}>
+            Add
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
+function RemoveHost({ target, onClose, onRemoved }: { target?: { secret: SecretInfo; host: string }; onClose: () => void; onRemoved: () => void }) {
+  const [busy, run] = useAction();
+  const remove = async () => {
+    if (!target) return;
+    const ok = await run(
+      async () => notifyWarnings((await api.removeSecretHosts(target.secret.name, [target.host])).warnings),
+      `${target.secret.name} is no longer sent to ${target.host}`,
+    );
+    if (ok) {
+      onClose();
+      onRemoved();
+    }
+  };
+  return (
+    <Modal opened={target !== undefined} onClose={onClose} title={`Stop sending ${target?.secret.name ?? ''} to ${target?.host ?? ''}?`}>
+      <Stack>
+        <Text>
+          Credentials that send it to {target?.host} stop working at once. Adding the host back needs the secret's
+          value.
+        </Text>
+        <Group justify="flex-end">
+          <Button variant="default" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button color="red" loading={busy} onClick={remove}>
+            Remove host
           </Button>
         </Group>
       </Stack>

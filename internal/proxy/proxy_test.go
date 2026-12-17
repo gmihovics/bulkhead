@@ -66,7 +66,7 @@ func newHarness(t *testing.T, policy Policy, creds []Credential) *harness {
 	}))
 	t.Cleanup(h.upstream.Close)
 
-	ca, err := LoadOrCreateCA(t.TempDir())
+	ca, err := NewScopedCA([]string{"127.0.0.1", "api.example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestTunnelPassesThroughUntouched(t *testing.T) {
 }
 
 func TestInterceptOnConnect(t *testing.T) {
-	ca, err := LoadOrCreateCA(t.TempDir())
+	ca, err := NewScopedCA([]string{"127.0.0.1", "api.example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestDenyHint(t *testing.T) {
 }
 
 func TestSetCredentials(t *testing.T) {
-	ca, err := LoadOrCreateCA(t.TempDir())
+	ca, err := NewScopedCA([]string{"127.0.0.1", "api.example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestSetCredentials(t *testing.T) {
 // proxy terminates TLS and relays each response; it must pass bytes on as
 // they arrive, never wait for the whole body.
 func TestInterceptStreamsResponses(t *testing.T) {
-	ca, err := LoadOrCreateCA(t.TempDir())
+	ca, err := NewScopedCA([]string{"127.0.0.1", "api.example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}

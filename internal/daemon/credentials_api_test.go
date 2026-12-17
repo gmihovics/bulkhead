@@ -26,7 +26,7 @@ func TestCredentialLifecycle(t *testing.T) {
 	// Create.
 	spec := api.CredentialSpec{Name: "oc2", Host: "opencode.ai", Header: "x-api-key", Secret: "oc", Format: "Key %s",
 		GuestEnv: map[string]string{"OC_KEY": "placeholder"}}
-	res, err := d.CreateCredential(spec)
+	res, err := d.CreateCredential(ctx, spec)
 	if err != nil || res.Credential == nil || !res.Credential.Available || res.Credential.Format != "Key %s" {
 		t.Fatalf("create: %+v %v", res, err)
 	}
@@ -41,13 +41,13 @@ func TestCredentialLifecycle(t *testing.T) {
 		{api.CredentialSpec{Name: "Bad Name", Host: "a.example", Header: "x-api-key", Secret: "oc"}, http.StatusBadRequest}, // name
 		{api.CredentialSpec{Name: "x", Host: "a.example", Header: "x-api-key", Secret: "oc", Format: "no verb"}, http.StatusBadRequest},
 	} {
-		if _, err := d.CreateCredential(tc.spec); statusFor(err) != tc.status {
+		if _, err := d.CreateCredential(ctx, tc.spec); statusFor(err) != tc.status {
 			t.Errorf("create %+v: %v (status %d), want %d", tc.spec, err, statusFor(err), tc.status)
 		}
 	}
 
 	// A credential created to send a secret elsewhere gets nothing.
-	evil, err := d.CreateCredential(api.CredentialSpec{Name: "evil", Host: "attacker.example", Header: "x-api-key", Secret: "oc"})
+	evil, err := d.CreateCredential(ctx, api.CredentialSpec{Name: "evil", Host: "attacker.example", Header: "x-api-key", Secret: "oc"})
 	if err != nil {
 		t.Fatal(err)
 	}

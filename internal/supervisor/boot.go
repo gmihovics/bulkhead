@@ -39,11 +39,18 @@ func (s *supervisor) boot(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ca, err := proxy.LoadOrCreateCA(st.CADir())
+	ca, err := proxy.NewScopedCA(credentialHosts(cfg))
 	if err != nil {
 		return err
 	}
-	guestCfg, err := guestConfig(st, sb, img, cfg, ca)
+	trust, err := guestTrust(st, cfg, ca)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.ca, s.trust, s.trusted = ca, trust, trust.CACerts[0]
+	s.mu.Unlock()
+	guestCfg, err := guestConfig(sb, img, trust)
 	if err != nil {
 		return err
 	}
@@ -128,8 +135,70 @@ func (s *supervisor) boot(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.vm = vm
+	// Credentials may have changed while it booted.
+	stale := s.trusted != s.trust.CACerts[0]
 	s.mu.Unlock()
+	if stale {
+		s.pushTrust()
+	}
 	return nil
+}
+
+// credentialHosts are the hosts the sandbox's CA may sign for: those of
+// every credential defined, so granting one needs no new CA.
+func credentialHosts(cfg store.Config) []string {
+	hosts := make([]string, 0, len(cfg.Credentials))
+	for _, r := range cfg.Credentials {
+		hosts = append(hosts, r.Host)
+	}
+	return hosts
+}
+
+// guestTrust is what the guest should trust: the proxy CA, then the
+// configured extras, minus the retired shared CA.
+func guestTrust(st *store.Store, cfg store.Config, ca *proxy.CA) (proto.Trust, error) {
+	extra, err := loadTrustedCAs(st.Root, cfg.GuestTrustedCAs)
+	if err != nil {
+		return proto.Trust{}, err
+	}
+	t := proto.Trust{CACerts: append([]string{string(ca.CertPEM())}, extra...)}
+	if legacy := proxy.LegacyCACert(st.CADir()); legacy != "" {
+		t.Remove = []string{legacy}
+	}
+	return t, nil
+}
+
+// pushTrust gives the running guest the current trust, after the CA was
+// reissued for new credential hosts. Programs that read the trust store at
+// startup (Node) see it once restarted.
+func (s *supervisor) pushTrust() {
+	s.mu.Lock()
+	vm, trust := s.vm, s.trust
+	s.mu.Unlock()
+	if vm == nil {
+		return // boot hands it over
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	defer cancel()
+	conn, err := vm.DialGuest(ctx, proto.AgentPort)
+	if err != nil {
+		s.log.Warn("update guest trust", "err", err)
+		return
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	var resp proto.Response
+	if err := proto.WriteJSON(conn, proto.Request{Op: proto.OpTrust, Trust: &trust}); err == nil {
+		err = proto.ReadJSON(conn, &resp)
+	}
+	if err != nil || !resp.OK {
+		s.log.Warn("update guest trust", "err", err, "agent", resp.Error)
+		return
+	}
+	s.mu.Lock()
+	s.trusted = trust.CACerts[0]
+	s.mu.Unlock()
+	s.log.Info("guest trusts the reissued proxy CA")
 }
 
 // attachProxy publishes p for reload. The stored sandbox is re-read under
@@ -159,14 +228,27 @@ func (s *supervisor) syncProxy(p *proxy.Proxy) error {
 		p.SetPolicy(sb.Policy)
 	}
 	p.SetCredentials(creds.ProxyCredentials(creds.Granted(cfg, sb.Credentials), s.lookup))
+	// Credentials defined or removed: reissue the CA for their hosts and
+	// hand it to the guest. Callers hold s.mu, so push asynchronously.
+	if s.ca != nil {
+		changed, err := s.ca.Rescope(credentialHosts(cfg))
+		if err != nil {
+			return err
+		}
+		if changed {
+			trust, err := guestTrust(s.o.Store, cfg, s.ca)
+			if err != nil {
+				return err
+			}
+			s.trust = trust
+			s.log.Info("proxy CA reissued for the credential hosts", "hosts", credentialHosts(cfg))
+			go s.pushTrust()
+		}
+	}
 	return nil
 }
 
-func guestConfig(st *store.Store, sb store.Sandbox, img store.Image, cfg store.Config, ca *proxy.CA) (proto.GuestConfig, error) {
-	extraCAs, err := loadTrustedCAs(st.Root, cfg.GuestTrustedCAs)
-	if err != nil {
-		return proto.GuestConfig{}, err
-	}
+func guestConfig(sb store.Sandbox, img store.Image, trust proto.Trust) (proto.GuestConfig, error) {
 	env := append([]string{}, img.Env...)
 	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
 		env = append(env, k+"="+proto.GuestProxyURL)
@@ -180,11 +262,12 @@ func guestConfig(st *store.Store, sb store.Sandbox, img store.Image, cfg store.C
 	// Credential placeholders are added per exec by the daemon, so grants
 	// and revocations apply without a reboot.
 	gc := proto.GuestConfig{
-		Hostname:    sb.Name,
-		CACerts:     append([]string{string(ca.CertPEM())}, extraCAs...),
-		Env:         env,
-		WorkDir:     img.WorkDir,
-		StartDocker: sb.Docker,
+		Hostname:      sb.Name,
+		CACerts:       trust.CACerts,
+		RemoveCACerts: trust.Remove,
+		Env:           env,
+		WorkDir:       img.WorkDir,
+		StartDocker:   sb.Docker,
 	}
 	if sb.Workspace != "" {
 		gc.WorkspaceTag = workspaceTag

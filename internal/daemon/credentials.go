@@ -119,7 +119,10 @@ func ruleFromSpec(spec api.CredentialSpec) (store.CredentialRule, error) {
 
 // CreateCredential adds a secret-backed credential to config.json. It
 // cannot redirect any secret: a secret is only ever sent to its own hosts.
-func (d *Daemon) CreateCredential(spec api.CredentialSpec) (api.CredentialResult, error) {
+//
+// Every running sandbox is refreshed: its proxy CA covers the hosts of all
+// defined credentials, so it is reissued for the new one.
+func (d *Daemon) CreateCredential(ctx context.Context, spec api.CredentialSpec) (api.CredentialResult, error) {
 	rule, err := ruleFromSpec(spec)
 	if err != nil {
 		return api.CredentialResult{}, err
@@ -136,7 +139,7 @@ func (d *Daemon) CreateCredential(spec api.CredentialSpec) (api.CredentialResult
 		return api.CredentialResult{}, configErr(err)
 	}
 	d.log.Info("credential created", "name", rule.Name, "host", rule.Host, "secret", rule.Secret)
-	return d.credentialResult(rule.Name, nil)
+	return d.credentialResult(rule.Name, d.pushAll(ctx, nil))
 }
 
 // ReplaceCredential redefines a secret-backed credential and applies it to
@@ -169,8 +172,9 @@ func (d *Daemon) ReplaceCredential(ctx context.Context, name string, spec api.Cr
 		return api.CredentialResult{}, configErr(err)
 	}
 	d.log.Info("credential replaced", "name", name, "host", rule.Host, "secret", rule.Secret)
-	warnings := d.pushAll(ctx, grantsCredential(name))
-	return d.credentialResult(name, warnings)
+	// All running sandboxes: those granted it take the new definition, and
+	// every proxy CA follows a host change.
+	return d.credentialResult(name, d.pushAll(ctx, nil))
 }
 
 // DeleteCredential removes a credential from config.json. While sandboxes
@@ -216,13 +220,9 @@ func (d *Daemon) DeleteCredential(ctx context.Context, name string, force bool) 
 		return api.CredentialResult{}, configErr(err)
 	}
 	d.log.Info("credential deleted", "name", name, "revokedFrom", granted)
-	var warnings []string
-	for _, sb := range granted {
-		if w := d.pushSecrets(ctx, sb); w != "" {
-			warnings = append(warnings, w)
-		}
-	}
-	return api.CredentialResult{RevokedFrom: granted, Warnings: warnings}, nil
+	// All running sandboxes: those it was revoked from drop the value, and
+	// every proxy CA stops covering its host.
+	return api.CredentialResult{RevokedFrom: granted, Warnings: d.pushAll(ctx, nil)}, nil
 }
 
 func (d *Daemon) credentialResult(name string, warnings []string) (api.CredentialResult, error) {
@@ -237,10 +237,6 @@ func (d *Daemon) credentialResult(name string, warnings []string) (api.Credentia
 	rule, _ := cfg.Credential(name)
 	info := d.credentialInfo(rule, sbs)
 	return api.CredentialResult{Credential: &info, Warnings: warnings}, nil
-}
-
-func grantsCredential(name string) func(store.Sandbox, store.Config) bool {
-	return func(sb store.Sandbox, _ store.Config) bool { return slices.Contains(sb.Credentials, name) }
 }
 
 func configErr(err error) error {

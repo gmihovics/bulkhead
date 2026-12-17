@@ -32,6 +32,7 @@ import (
 	"github.com/gmihovics/bulkhead/internal/api"
 	"github.com/gmihovics/bulkhead/internal/creds"
 	"github.com/gmihovics/bulkhead/internal/netutil"
+	"github.com/gmihovics/bulkhead/internal/proto"
 	"github.com/gmihovics/bulkhead/internal/proxy"
 	"github.com/gmihovics/bulkhead/internal/store"
 	"github.com/gmihovics/bulkhead/internal/version"
@@ -92,6 +93,13 @@ type supervisor struct {
 	vm       vmm.VM       // set once the guest agent answers
 	proxy    *proxy.Proxy // set once the proxy exists, before vm
 	stopping bool
+
+	// ca is this sandbox's proxy CA; its key lives only in this process.
+	// trusted is the CA certificate the guest was last given, and trust
+	// the rest of what it trusts.
+	ca      *proxy.CA
+	trusted string
+	trust   proto.Trust
 
 	stopOnce sync.Once
 	stopErr  error

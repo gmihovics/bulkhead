@@ -464,7 +464,7 @@ Linux; override with `BULKHEAD_HOME`):
 | `sandboxes/<name>/console.log` | Guest kernel and agent output |
 | `sandboxes/<name>/proxy.log` | Every egress decision, as JSON lines |
 | `sandboxes/<name>/supervisor.log` | Supervisor output |
-| `ca/` | The egress proxy CA (keep `ca-key.pem` private) |
+| `ca/legacy-ca.pem` | The CA versions before 0.3 shared between sandboxes; its key is deleted, and guests are told to stop trusting it |
 
 ## Known limitations
 
@@ -480,8 +480,11 @@ Linux; override with `BULKHEAD_HOME`):
   credentialed hosts it refuses requests whose `Host` header does. It cannot
   see a fronted `Host` header inside tunnelled TLS, and other ports are not
   inspected (server-first protocols such as SSH would stall).
-- **Guests trust the proxy CA for every name.** Keep `~/.bulkhead/ca`
-  private; restricting the CA to credential hosts is planned.
+- **Node keeps the proxy CA it started with.** Each sandbox's proxy CA is
+  valid only for the hosts of defined credentials, and is reissued when a
+  credential is added. The guest's trust store is updated at once, but a
+  Node process already running only trusts the new CA for the added host
+  after a restart.
 - **No resource quotas yet** beyond CPU and memory. Disk size is set per
   image at build time (`bulkhead image build --size`, default 16 GiB, sparse)
   and cannot be grown per sandbox.

@@ -74,9 +74,10 @@ type Daemon struct {
 // every guest; supervisors re-read it at each start, so rebuilding it takes
 // effect without restarting anything.
 func New(s *store.Store, log *slog.Logger, agentPath string) (*Daemon, error) {
-	// Create the CA here so concurrently starting supervisors never race to.
-	if _, err := proxy.LoadOrCreateCA(s.CADir()); err != nil {
-		return nil, err
+	// Each sandbox now has its own CA, scoped to credential hosts, whose
+	// key never touches disk. Retire the key earlier versions shared.
+	if err := proxy.RetireGlobalCA(s.CADir()); err != nil {
+		return nil, fmt.Errorf("retire the shared proxy CA: %w", err)
 	}
 	if _, err := os.Stat(agentPath); err != nil {
 		return nil, fmt.Errorf("guest agent: %w (run `make agent`)", err)

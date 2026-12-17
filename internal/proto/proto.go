@@ -37,11 +37,25 @@ const (
 	OpPing     Op = "ping"
 	OpExec     Op = "exec"
 	OpShutdown Op = "shutdown"
+	// OpTrust replaces the CA certificates the guest trusts (Request.Trust),
+	// when the sandbox's proxy CA is reissued for new credential hosts.
+	OpTrust Op = "trust"
 )
 
+// Trust is what the guest's trust store should hold besides its own CAs.
+type Trust struct {
+	// CACerts are PEM-encoded certificates to trust: the sandbox's proxy CA
+	// first, then any guestTrustedCAs.
+	CACerts []string `json:"caCerts"`
+	// Remove are certificates to stop trusting, such as the CA earlier
+	// versions shared between all sandboxes.
+	Remove []string `json:"remove,omitempty"`
+}
+
 type Request struct {
-	Op   Op        `json:"op"`
-	Exec *ExecSpec `json:"exec,omitempty"`
+	Op    Op        `json:"op"`
+	Exec  *ExecSpec `json:"exec,omitempty"`
+	Trust *Trust    `json:"trust,omitempty"`
 }
 
 type Response struct {
@@ -71,7 +85,9 @@ type GuestConfig struct {
 	Hostname string `json:"hostname"`
 	// CACerts are PEM-encoded CA certificates, one per entry, that the guest
 	// adds to its trust store: the egress proxy CA first, then any extras.
-	CACerts       []string `json:"caCerts,omitempty"`
+	CACerts []string `json:"caCerts,omitempty"`
+	// RemoveCACerts are certificates to stop trusting (see Trust.Remove).
+	RemoveCACerts []string `json:"removeCACerts,omitempty"`
 	Env           []string `json:"env,omitempty"`
 	WorkspaceTag  string   `json:"workspaceTag,omitempty"`
 	WorkspacePath string   `json:"workspacePath,omitempty"`

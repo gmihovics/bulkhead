@@ -126,9 +126,10 @@ lost.
   special ranges unless `--allow-private`. DNS is resolved only on the host.
 - **Credentials stay on the host, and are granted per sandbox.** Sandboxes
   receive no credentials unless granted by name. For a granted credential's
-  host, the proxy terminates TLS with a host-held CA (cert trusted in the
-  guest, key never leaves the host) and sets the header from the daemon's
-  environment, looked up per request so revocation is immediate. The guest
+  host, the proxy terminates TLS with the sandbox's own CA (certificate
+  trusted in the guest for credential hosts only, key only in the
+  supervisor's memory) and sets the header from the value the daemon
+  delivered, looked up per request so revocation is immediate. The guest
   sees only a placeholder value. All other TLS is tunnelled untouched.
 
 ### Known gaps in the egress model
@@ -142,9 +143,17 @@ lost.
   since server-first protocols such as SSH would stall waiting for the
   client. Encrypted Client Hello would fail the check (its outer name is the
   provider's), which is the safe direction.
-- **CA scope.** Guests trust the proxy CA for every name. Name constraints
-  limiting it to credential hosts (a per-sandbox CA, since grants change at
-  runtime) would contain a key compromise; worth doing before multi-tenant use.
+- **CA scope.** Each sandbox has its own proxy CA. Its key is generated when
+  the supervisor starts and only lives in that process's memory. Its
+  certificate carries critical name constraints: the hosts of every defined
+  credential (any name type without one gets a subtree matching nothing), so
+  a guest trusts it for no other name, and the proxy refuses to issue leaves
+  outside it. Adding or removing a credential reissues the certificate with
+  the same key; the supervisor pushes it to the guest (`OpTrust`), whose
+  agent rewrites the trust store. Programs that cache trust at startup
+  (Node's `NODE_EXTRA_CA_CERTS`) see a newly added host after a restart.
+  The CA earlier versions shared lost its key; guests are told to drop its
+  certificate.
 - **Workspace is the only shared filesystem.** One host directory, mounted at
   the same absolute path so tool output paths match the host.
 

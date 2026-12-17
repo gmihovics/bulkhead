@@ -131,24 +131,26 @@ func (a *agent) applyConfig() {
 			logf("mount workspace %s: %v", cfg.WorkspacePath, err)
 		}
 	}
-	if len(cfg.CACerts) > 0 {
-		a.installCAs(cfg.CACerts)
+	if len(cfg.CACerts) > 0 || len(cfg.RemoveCACerts) > 0 {
+		a.installCAs(cfg.CACerts, cfg.RemoveCACerts)
 	}
 	a.writeProfile()
 }
 
 const localCADir = "/usr/local/share/ca-certificates"
 
-// installCAs adds certs to the guest trust store. It runs on every boot, so
-// it must converge: certificates from an earlier config are removed.
-func (a *agent) installCAs(certs []string) {
+// installCAs makes certs the extra CAs the guest trusts, and stops it
+// trusting those in remove. It runs at every boot and whenever the proxy CA
+// is reissued, so it converges: certificates from an earlier call go.
+func (a *agent) installCAs(certs, remove []string) {
 	all := strings.Join(certs, "")
 	if err := os.MkdirAll(filepath.Dir(caGuestPath), 0o755); err != nil {
 		logf("install CAs: %v", err)
 		return
 	}
-	// NODE_EXTRA_CA_CERTS points here; Node ignores the system bundle.
-	os.WriteFile(caGuestPath, []byte(all), 0o644)
+	// NODE_EXTRA_CA_CERTS points here; Node ignores the system bundle. Node
+	// reads it at startup, so running Node processes keep what they read.
+	writeAtomic(caGuestPath, []byte(all))
 
 	if _, err := exec.LookPath("update-ca-certificates"); err == nil {
 		os.MkdirAll(localCADir, 0o755)
@@ -160,6 +162,8 @@ func (a *agent) installCAs(certs []string) {
 		for i, c := range certs {
 			os.WriteFile(filepath.Join(localCADir, fmt.Sprintf("bulkhead-%d.crt", i)), []byte(c), 0o644)
 		}
+		// --fresh rebuilds the bundle from its sources, dropping anything an
+		// older agent appended.
 		cmd := exec.Command("update-ca-certificates", "--fresh")
 		cmd.Env = a.env
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -168,26 +172,68 @@ func (a *agent) installCAs(certs []string) {
 		logf("trusting %d extra CA certificate(s)", len(certs))
 		return
 	}
-	// No tooling: append to the system bundle, skipping certs already present.
+	// No tooling: keep our certificates in a marked block of the system
+	// bundle, replaced on every call.
 	for _, bundle := range []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"} {
 		existing, err := os.ReadFile(bundle)
 		if err != nil {
 			continue
 		}
-		f, err := os.OpenFile(bundle, os.O_APPEND|os.O_WRONLY, 0)
-		if err != nil {
-			continue
+		// Some distributions link the bundle elsewhere: keep the link.
+		if real, err := filepath.EvalSymlinks(bundle); err == nil {
+			bundle = real
 		}
-		for _, c := range certs {
-			if !strings.Contains(string(existing), c) {
-				f.WriteString("\n" + c)
-			}
-		}
-		f.Close()
+		writeAtomic(bundle, []byte(rewriteBundle(string(existing), certs, remove)))
 		logf("trusting %d extra CA certificate(s)", len(certs))
 		return
 	}
 	logf("no CA bundle found; only NODE_EXTRA_CA_CERTS consumers will trust the extra CAs")
+}
+
+const (
+	bundleBegin = "# BEGIN bulkhead: managed by bulkhead-agent\n"
+	bundleEnd   = "# END bulkhead\n"
+)
+
+// rewriteBundle returns bundle with its bulkhead block replaced by certs
+// and every certificate in remove taken out (older agents appended
+// certificates without a block).
+func rewriteBundle(bundle string, certs, remove []string) string {
+	if i := strings.Index(bundle, bundleBegin); i >= 0 {
+		if j := strings.Index(bundle[i:], bundleEnd); j >= 0 {
+			bundle = bundle[:i] + bundle[i+j+len(bundleEnd):]
+		}
+	}
+	for _, r := range append(append([]string{}, remove...), certs...) {
+		if r = strings.TrimSpace(r); r != "" {
+			bundle = strings.ReplaceAll(bundle, "\n"+r+"\n", "\n")
+			bundle = strings.ReplaceAll(bundle, r, "")
+		}
+	}
+	bundle = strings.TrimRight(bundle, "\n") + "\n"
+	if len(certs) == 0 {
+		return bundle
+	}
+	var b strings.Builder
+	b.WriteString(bundle)
+	b.WriteString(bundleBegin)
+	for _, c := range certs {
+		b.WriteString(strings.TrimSpace(c) + "\n")
+	}
+	b.WriteString(bundleEnd)
+	return b.String()
+}
+
+// writeAtomic replaces path so readers never see a partial file.
+func writeAtomic(path string, data []byte) {
+	tmp := path + ".bulkhead-tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		logf("write %s: %v", path, err)
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		logf("write %s: %v", path, err)
+	}
 }
 
 func (a *agent) writeProfile() {
@@ -282,6 +328,13 @@ func (a *agent) handleConn(conn net.Conn) {
 	case proto.OpShutdown:
 		proto.WriteJSON(conn, proto.Response{OK: true})
 		a.shutdown()
+	case proto.OpTrust:
+		if req.Trust == nil {
+			proto.WriteJSON(conn, proto.Response{Error: "missing trust"})
+			return
+		}
+		a.installCAs(req.Trust.CACerts, req.Trust.Remove)
+		proto.WriteJSON(conn, proto.Response{OK: true})
 	case proto.OpExec:
 		if req.Exec == nil {
 			proto.WriteJSON(conn, proto.Response{Error: "missing exec spec"})

@@ -145,7 +145,7 @@ func TestSNISilentClientTimesOut(t *testing.T) {
 // Inside an intercepted (credentialed) session the proxy reads each request;
 // a Host header naming another site would front it through this host.
 func TestInterceptRejectsMismatchedHost(t *testing.T) {
-	ca, err := LoadOrCreateCA(t.TempDir())
+	ca, err := NewScopedCA([]string{"127.0.0.1", "api.example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}

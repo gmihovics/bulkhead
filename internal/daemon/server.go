@@ -243,7 +243,7 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/credentials", func(w http.ResponseWriter, r *http.Request) {
 		var spec api.CredentialSpec
 		if decode(w, r, &spec) {
-			res, err := d.CreateCredential(spec)
+			res, err := d.CreateCredential(r.Context(), spec)
 			reply(w, res, err)
 		}
 	})

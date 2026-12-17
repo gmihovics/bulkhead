@@ -15,104 +15,169 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
 
 // CA issues leaf certificates for hosts whose traffic the proxy must
-// terminate to inject credentials. Its certificate is trusted inside guests;
-// the key never leaves the host.
+// terminate to inject credentials. Each sandbox has its own: the key is
+// generated when its supervisor starts and only ever lives in memory, and
+// the certificate guests trust carries name constraints, so it is valid
+// only for the hosts credentials are defined for. A guest therefore never
+// trusts the proxy for any other name.
 type CA struct {
+	key crypto.Signer
+
+	mu      sync.Mutex
 	cert    *x509.Certificate
-	key     crypto.Signer
 	certPEM []byte
-
-	mu    sync.Mutex
-	cache map[string]*tls.Certificate
+	scope   []string // canonical hosts the certificate permits
+	cache   map[string]*tls.Certificate
 }
 
-func LoadOrCreateCA(dir string) (*CA, error) {
-	certPath := filepath.Join(dir, "ca.pem")
-	keyPath := filepath.Join(dir, "ca-key.pem")
-
-	certPEM, certErr := os.ReadFile(certPath)
-	keyPEM, keyErr := os.ReadFile(keyPath)
-	if errors.Is(certErr, os.ErrNotExist) && errors.Is(keyErr, os.ErrNotExist) {
-		var err error
-		if certPEM, keyPEM, err = generateCA(); err != nil {
-			return nil, err
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
-			return nil, err
-		}
-	} else if certErr != nil || keyErr != nil {
-		return nil, fmt.Errorf("load CA: %w", errors.Join(certErr, keyErr))
-	}
-	return parseCA(certPEM, keyPEM)
-}
-
-func generateCA() (certPEM, keyPEM []byte, err error) {
+// NewScopedCA creates a CA, with a fresh key, valid only for hosts (and
+// their subdomains, as X.509 name constraints go). No hosts: valid for
+// nothing.
+func NewScopedCA(hosts []string) (*CA, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	c := &CA{key: key}
+	if _, err := c.Rescope(hosts); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// Rescope reissues the CA certificate, with the same key, for a new set of
+// hosts, and reports whether it changed. Guests must be given the new
+// certificate (CertPEM) to trust it for added hosts.
+func (c *CA) Rescope(hosts []string) (bool, error) {
+	scope := canonicalScope(hosts)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cert != nil && slices.Equal(scope, c.scope) {
+		return false, nil
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          randomSerial(),
-		Subject:               pkix.Name{CommonName: "bulkhead egress proxy CA"},
+		Subject:               pkix.Name{CommonName: "bulkhead egress proxy CA (this sandbox's credential hosts only)"},
 		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().AddDate(10, 0, 0),
+		NotAfter:              time.Now().AddDate(1, 0, 0),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		MaxPathLenZero:        true,
+		// Critical, so a client that cannot apply the constraints rejects
+		// the certificate instead of ignoring them.
+		PermittedDNSDomainsCritical: true,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	for _, h := range scope {
+		if ip := net.ParseIP(h); ip != nil {
+			bits := 8 * len(ip.To16())
+			if v4 := ip.To4(); v4 != nil {
+				ip, bits = v4, 32
+			}
+			tmpl.PermittedIPRanges = append(tmpl.PermittedIPRanges, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+		} else {
+			tmpl.PermittedDNSDomains = append(tmpl.PermittedDNSDomains, h)
+		}
+	}
+	// A name type without permitted subtrees is unconstrained, so each
+	// type gets at least one that matches nothing real.
+	if len(tmpl.PermittedDNSDomains) == 0 {
+		tmpl.PermittedDNSDomains = []string{"invalid"} // RFC 6761
+	}
+	if len(tmpl.PermittedIPRanges) == 0 {
+		tmpl.PermittedIPRanges = []*net.IPNet{{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(32, 32)}}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, c.key.Public(), c.key)
 	if err != nil {
-		return nil, nil, err
+		return false, err
 	}
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	cert, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, nil, err
+		return false, err
 	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), nil
+	c.cert = cert
+	c.certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	c.scope = scope
+	c.cache = map[string]*tls.Certificate{}
+	return true, nil
 }
 
-func parseCA(certPEM, keyPEM []byte) (*CA, error) {
-	pair, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		return nil, fmt.Errorf("parse CA: %w", err)
+func canonicalScope(hosts []string) []string {
+	out := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		if h = normalizeHost(strings.TrimSpace(h)); h != "" {
+			out = append(out, h)
+		}
 	}
-	cert, err := x509.ParseCertificate(pair.Certificate[0])
-	if err != nil {
-		return nil, err
-	}
-	signer, ok := pair.PrivateKey.(crypto.Signer)
-	if !ok {
-		return nil, errors.New("CA key is not a signer")
-	}
-	return &CA{cert: cert, key: signer, certPEM: certPEM, cache: map[string]*tls.Certificate{}}, nil
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
-func (c *CA) CertPEM() []byte { return c.certPEM }
+// permits reports whether host is within the certificate's constraints.
+func (c *CA) permits(host string) bool {
+	for _, s := range c.scope {
+		if host == s || strings.HasSuffix(host, "."+s) && net.ParseIP(s) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// RetireGlobalCA removes the single CA earlier versions shared between all
+// sandboxes, from dir. Its key is deleted; its certificate is kept as
+// legacy-ca.pem so supervisors can tell guests to stop trusting it.
+func RetireGlobalCA(dir string) error {
+	if err := os.Remove(filepath.Join(dir, "ca-key.pem")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	err := os.Rename(filepath.Join(dir, "ca.pem"), filepath.Join(dir, "legacy-ca.pem"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// LegacyCACert is the retired global CA certificate, if any.
+func LegacyCACert(dir string) string {
+	for _, f := range []string{"legacy-ca.pem", "ca.pem"} {
+		if b, err := os.ReadFile(filepath.Join(dir, f)); err == nil {
+			return string(b)
+		}
+	}
+	return ""
+}
+
+// CertPEM is the CA certificate guests trust.
+func (c *CA) CertPEM() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.certPEM
+}
 
 func (c *CA) Pool() *x509.CertPool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	pool := x509.NewCertPool()
 	pool.AddCert(c.cert)
 	return pool
 }
 
-// CertFor returns a leaf certificate for host, cached until near expiry.
+// CertFor returns a leaf certificate for host, cached until near expiry. It
+// refuses hosts outside the CA's scope: guests would reject them anyway.
 func (c *CA) CertFor(host string) (*tls.Certificate, error) {
 	host = normalizeHost(host)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.permits(host) {
+		return nil, fmt.Errorf("%s is outside this sandbox's CA scope (no credential is defined for it)", host)
+	}
 	if cert, ok := c.cache[host]; ok && time.Until(cert.Leaf.NotAfter) > 24*time.Hour {
 		return cert, nil
 	}

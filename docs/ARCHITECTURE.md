@@ -98,8 +98,14 @@ local port, it listens on loopback only and checks every request: the
 need a per-start bearer token (handed over in the URL fragment, never a
 cookie, so cross-site requests cannot carry it), and any `Origin` must be
 its own. Responses carry a strict CSP and `frame-ancestors 'none'`. Not
-relayed: exec, and secret store setup and unlock method changes, which handle
-the recovery key. It can restart and stop the daemon but not start it. A daemon older than the UI answers
+relayed: exec as such, and secret store setup and unlock method changes,
+which handle the recovery key. It can restart and stop the daemon but not
+start it. The terminal (`GET /api/v1/sandboxes/{name}/terminal`) is a
+WebSocket bridged to the daemon's exec stream as a login shell with a TTY:
+binary messages carry the terminal's bytes, text messages resize (in) and
+exit or error (out). Browsers cannot set headers on WebSockets, so the token
+comes as a subprotocol (`bulkhead.token.…`, never echoed back), and an
+`Origin` matching the server is required. A daemon older than the UI answers
 unknown routes with plain-text 404s, which the relay explains as "restart
 the daemon".
 

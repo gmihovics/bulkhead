@@ -26,6 +26,19 @@ export function hasToken(): boolean {
   return localStorage.getItem(tokenKey) !== null;
 }
 
+/**
+ * Opens a login shell in a sandbox over a WebSocket. Browsers cannot set
+ * headers on a WebSocket, so the token travels as a subprotocol; the
+ * server only ever answers with "bulkhead.v1".
+ */
+export function openTerminal(name: string, rows: number, cols: number): WebSocket {
+  const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  const url = `${scheme}://${window.location.host}/api/v1/sandboxes/${encodeURIComponent(name)}/terminal?rows=${rows}&cols=${cols}`;
+  const ws = new WebSocket(url, ['bulkhead.v1', `bulkhead.token.${localStorage.getItem(tokenKey) ?? ''}`]);
+  ws.binaryType = 'arraybuffer';
+  return ws;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,

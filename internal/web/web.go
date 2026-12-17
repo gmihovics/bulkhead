@@ -10,9 +10,10 @@
 //     cookie, so other sites cannot make the browser send it.
 //   - API calls with an Origin header must come from this server's origin.
 //
-// Only an allowlist of daemon routes is relayed. Not relayed: exec (no
-// terminal yet), and secret store setup and unlock method changes, which
-// handle the recovery key and stay in the CLI. The daemon can be restarted
+// Only an allowlist of daemon routes is relayed. Exec is not relayed as
+// such: the terminal route bridges a WebSocket to a login shell. Secret
+// store setup and unlock method changes handle the recovery key and stay
+// in the CLI. The daemon can be restarted
 // and stopped, but not started: this server only talks to its socket.
 package web
 
@@ -112,6 +113,7 @@ func newHandler(daemonSocket, token string, port int, assets fs.FS) http.Handler
 		method, pattern, _ := strings.Cut(route, " ")
 		api.Handle(method+" /api"+pattern, relay)
 	}
+	api.Handle("GET /api/v1/sandboxes/{name}/terminal", terminal(daemonSocket))
 	api.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		jsonError(w, http.StatusNotFound, "not available in the web UI")
 	})
@@ -136,11 +138,22 @@ func newHandler(daemonSocket, token string, port int, assets fs.FS) http.Handler
 			return
 		}
 		h.Set("Cache-Control", "no-store")
-		if o := r.Header.Get("Origin"); o != "" && o != "http://"+r.Host {
+		origin := r.Header.Get("Origin")
+		if origin != "" && origin != "http://"+r.Host {
 			jsonError(w, http.StatusForbidden, "cross-origin request refused")
 			return
 		}
 		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			// Any site may open a WebSocket to any port, and browsers always
+			// send Origin with one: require ours. The token comes as a
+			// subprotocol.
+			if origin == "" {
+				jsonError(w, http.StatusForbidden, "WebSocket without Origin refused")
+				return
+			}
+			got, ok = wsToken(r), true
+		}
 		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
 			jsonError(w, http.StatusUnauthorized, "missing or wrong token; open the address bulkhead-web printed")
 			return

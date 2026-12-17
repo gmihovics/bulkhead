@@ -237,6 +237,9 @@ export const api = {
   /** Empty hosts keep the current ones (or, for a new secret, those of the credentials naming it). */
   setSecret: (name: string, value: string, hosts: string[] = []) =>
     apiJSON<SecretsResult>('PUT', `/v1/secrets/${enc(name)}`, hosts.length ? { value, hosts } : { value }),
+  /** Narrows where a secret may go; needs no value. */
+  removeSecretHosts: (name: string, remove: string[]) =>
+    apiJSON<SecretsResult>('PATCH', `/v1/secrets/${enc(name)}/hosts`, { remove }),
   deleteSecret: (name: string) => apiJSON<SecretsResult>('DELETE', `/v1/secrets/${enc(name)}`),
   unlock: (m: UnlockMethod) => apiJSON<SecretsResult>('POST', '/v1/secrets/unlock', m),
   lock: () => apiJSON<void>('POST', '/v1/secrets/lock'),

@@ -217,6 +217,13 @@ func (d *Daemon) Handler() http.Handler {
 			reply(w, res, err)
 		}
 	})
+	mux.HandleFunc("PATCH /v1/secrets/{name}/hosts", func(w http.ResponseWriter, r *http.Request) {
+		var c api.SecretHostsChange
+		if decode(w, r, &c) {
+			res, err := d.RemoveSecretHosts(r.Context(), r.PathValue("name"), c.Remove)
+			reply(w, res, err)
+		}
+	})
 	mux.HandleFunc("DELETE /v1/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
 		res, err := d.DeleteSecret(r.Context(), r.PathValue("name"))
 		reply(w, res, err)

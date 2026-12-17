@@ -59,6 +59,7 @@ var Routes = []string{
 	"POST /v1/secrets/unlock",
 	"POST /v1/secrets/lock",
 	"PUT /v1/secrets/{name}",
+	"PATCH /v1/secrets/{name}/hosts",
 	"DELETE /v1/secrets/{name}",
 	"GET /v1/credentials",
 	"POST /v1/credentials",

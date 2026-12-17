@@ -137,3 +137,35 @@ func TestLegacyBindings(t *testing.T) {
 		t.Errorf("legacyBindings = %v, want %v", got, want)
 	}
 }
+
+// Removing a host needs no value and makes credentials on it unavailable.
+func TestRemoveSecretHosts(t *testing.T) {
+	d, _ := bindingDaemon(t, oneCredential)
+	ctx := context.Background()
+	if _, err := d.SetSecret(ctx, "oc", []byte("sk"), []string{"opencode.ai", "backup.example"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.RemoveSecretHosts(ctx, "oc", []string{"OpenCode.ai"})
+	if err != nil || !slices.Equal(res.Hosts, []string{"backup.example"}) {
+		t.Fatalf("remove: %v %v", res.Hosts, err)
+	}
+	if c := credential(t, d, "oc"); c.Available {
+		t.Error("a credential on a removed host must become unavailable")
+	}
+	for _, tc := range []struct {
+		hosts  []string
+		status int
+	}{
+		{nil, 400},
+		{[]string{"backup.example"}, 400}, // last host
+		{[]string{"never.example"}, 400},
+		{[]string{"*.example"}, 400},
+	} {
+		if _, err := d.RemoveSecretHosts(ctx, "oc", tc.hosts); statusFor(err) != tc.status {
+			t.Errorf("remove %v: %v (status %d), want %d", tc.hosts, err, statusFor(err), tc.status)
+		}
+	}
+	if _, err := d.RemoveSecretHosts(ctx, "nope", []string{"a.example"}); statusFor(err) != 404 {
+		t.Errorf("missing secret: %v", err)
+	}
+}

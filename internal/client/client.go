@@ -232,6 +232,12 @@ func (c *Client) SetSecret(ctx context.Context, name, value string, hosts []stri
 	return out, c.do(ctx, http.MethodPut, "/v1/secrets/"+url.PathEscape(name), api.SecretValue{Value: value, Hosts: hosts}, &out)
 }
 
+// RemoveSecretHosts narrows the hosts a secret may be sent to.
+func (c *Client) RemoveSecretHosts(ctx context.Context, name string, remove []string) (api.SecretsResult, error) {
+	var out api.SecretsResult
+	return out, c.do(ctx, http.MethodPatch, "/v1/secrets/"+url.PathEscape(name)+"/hosts", api.SecretHostsChange{Remove: remove}, &out)
+}
+
 func (c *Client) DeleteSecret(ctx context.Context, name string) (api.SecretsResult, error) {
 	var out api.SecretsResult
 	return out, c.do(ctx, http.MethodDelete, "/v1/secrets/"+url.PathEscape(name), nil, &out)

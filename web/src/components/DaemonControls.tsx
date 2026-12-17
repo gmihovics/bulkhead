@@ -14,15 +14,18 @@ export function DaemonControls({ onChange }: { onChange: () => void }) {
   const restart = async () => {
     setBusy('restart');
     try {
+      const old = (await api.daemon()).pid;
+      // 0: a service manager starts the new daemon; any new pid will do.
       const pid = await api.restartDaemon();
       const deadline = Date.now() + restartWait;
+      let now: number | undefined;
       for (;;) {
         await new Promise((r) => setTimeout(r, 300));
-        const st = await api.daemon().catch(() => undefined);
-        if (st?.pid === pid) break;
-        if (Date.now() > deadline) throw new Error(`the new daemon (pid ${pid}) did not answer; see the daemon log`);
+        now = (await api.daemon().catch(() => undefined))?.pid;
+        if (now !== undefined && (now === pid || (pid === 0 && now !== old))) break;
+        if (Date.now() > deadline) throw new Error('the new daemon did not answer; see the daemon log');
       }
-      notifications.show({ color: 'green', message: `Daemon restarted (pid ${pid})` });
+      notifications.show({ color: 'green', message: `Daemon restarted (pid ${now})` });
     } catch (e) {
       notifications.show({ color: 'red', title: 'Restart failed', message: errorMessage(e), autoClose: false });
     } finally {

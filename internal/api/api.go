@@ -58,6 +58,9 @@ type DaemonStatus struct {
 	// it had uncommitted changes; empty when unknown.
 	Build string `json:"build,omitempty"`
 	Home  string `json:"home"` // state directory
+	// Service is the service manager running the daemon (launchd,
+	// systemd), empty when it was started by hand.
+	Service string `json:"service,omitempty"`
 }
 
 // SecretsResult reports a secret store change (unlock, set, delete). The

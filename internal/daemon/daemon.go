@@ -57,6 +57,8 @@ type Daemon struct {
 	startedAt time.Time
 	takeover  bool // started by Restart: wait for the old daemon's lock
 
+	restartBySupervisor bool // guarded by mu: Serve returns ErrRestartBySupervisor
+
 	// shutdown stops Serve; set while it runs.
 	shutdownMu sync.Mutex
 	shutdown   context.CancelFunc

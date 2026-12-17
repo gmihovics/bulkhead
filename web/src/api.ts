@@ -123,6 +123,8 @@ export interface DaemonStatus {
   startedAt: string;
   build?: string;
   home: string;
+  /** launchd or systemd when installed as a login service. */
+  service?: string;
 }
 
 export interface SecretInfo {

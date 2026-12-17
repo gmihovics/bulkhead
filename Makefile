@@ -8,11 +8,21 @@ NPM     ?= npm
 
 all: bulkhead bulkhead-web agent
 
+# macOS: Virtualization.framework refuses unsigned callers, and the Keychain
+# trusts the secret store's item to the signing identity. An ad-hoc
+# signature changes with every build, so each rebuild would prompt for
+# Keychain access; a certificate keeps one identity across builds. The
+# first Apple Development certificate is used when there is one; set
+# CODESIGN_IDENTITY to choose another, or to - for ad hoc.
+ifeq ($(HOSTOS),darwin)
+CODESIGN_IDENTITY ?= $(shell security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ {print $$2; exit}')
+endif
+
 bulkhead:
 	$(GO) build -o $(BIN)/bulkhead ./cmd/bulkhead
 ifeq ($(HOSTOS),darwin)
-	# Virtualization.framework refuses unsigned callers.
-	codesign --force --sign - --entitlements entitlements.plist $(BIN)/bulkhead
+	codesign --force --sign "$(or $(CODESIGN_IDENTITY),-)" --identifier dev.bulkhead.bulkhead \
+		--entitlements entitlements.plist $(BIN)/bulkhead
 endif
 
 # The web UI server. It embeds whatever UI is in internal/web/dist; `make web`

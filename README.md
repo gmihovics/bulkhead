@@ -99,7 +99,7 @@ Design details, the threat model and its known gaps are in
 | --- | --- | --- |
 | Hardware | Apple silicon | x86_64 or arm64 with `/dev/kvm` |
 | Hypervisor | built in (Virtualization.framework) | [`cloud-hypervisor`](https://www.cloudhypervisor.org/) and `virtiofsd` on `PATH` |
-| Build | Go 1.26+, Xcode command line tools | Go 1.26+ |
+| Build | Go 1.26+, Xcode command line tools; an Apple Development certificate is optional (see below) | Go 1.26+ |
 | Web UI build (optional) | Node.js 24+ | Node.js 24+ |
 | Images | Docker (also used to write the ext4 disk) | `e2fsprogs` ≥ 1.47.1 with libarchive, or Docker |
 | Kernel build | Docker | Docker |
@@ -494,6 +494,14 @@ make vet      # vet for the host, for Linux, and the e2e suite
 make e2e      # boots real sandboxes; ~45 s once the test image is cached
 make web-test # web UI type-check and unit tests (needs Node.js)
 ```
+
+On macOS, `make` signs `bin/bulkhead` with the virtualization entitlement.
+With an Apple Development certificate in your keychain (any free Apple
+account can make one in Xcode), it signs with that, so every build keeps
+the same identity and the Keychain stops asking again after each rebuild.
+Without one it signs ad hoc, and the first unlock after each rebuild shows
+a Keychain prompt. Choose explicitly with `make CODESIGN_IDENTITY=...`
+(`-` for ad hoc).
 
 The UI lives in `web/` (React, TypeScript, Vite, Mantine). `npm run dev` in
 `web/` serves it with live reload, relaying `/api` to a running

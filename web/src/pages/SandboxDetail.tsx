@@ -26,6 +26,7 @@ import { LogView } from '../components/LogView';
 import { Section } from '../components/Section';
 import { StateBadge } from '../components/StateBadge';
 import { SandboxActions } from './Sandboxes';
+import { SandboxTerminal } from '../components/Terminal';
 import { RemoveSandbox } from './RemoveSandbox';
 
 export function SandboxDetail({ name }: { name: string }) {
@@ -61,6 +62,7 @@ export function SandboxDetail({ name }: { name: string }) {
         <PolicyEditor sb={s} onChange={sb.refresh} />
         <CredentialGrants sb={s} onChange={sb.refresh} />
       </SimpleGrid>
+      <TerminalSection sandbox={s} />
       <Egress name={s.name} onAllowed={sb.refresh} />
       <Section title="Logs">
         <Tabs defaultValue="supervisor" keepMounted={false}>
@@ -82,6 +84,31 @@ export function SandboxDetail({ name }: { name: string }) {
         onRemoved={() => navigate({ page: 'sandboxes' })}
       />
     </>
+  );
+}
+
+function TerminalSection({ sandbox }: { sandbox: Sandbox }) {
+  const [open, setOpen] = useState(false);
+  const running = sandbox.state === 'running';
+  return (
+    <Section
+      title="Terminal"
+      actions={
+        !open && (
+          <Button size="xs" disabled={!running} onClick={() => setOpen(true)}>
+            Open terminal
+          </Button>
+        )
+      }
+    >
+      {open ? (
+        <SandboxTerminal name={sandbox.name} onClose={() => setOpen(false)} />
+      ) : (
+        <Text size="sm" c="dimmed">
+          {running ? 'A login shell in this sandbox, in your browser.' : 'Start the sandbox to open a shell.'}
+        </Text>
+      )}
+    </Section>
   );
 }
 
@@ -110,7 +137,7 @@ function Info({ sb }: { sb: Sandbox }) {
         ))}
       </SimpleGrid>
       <Text size="sm" c="dimmed" mt="md">
-        Open a shell with <code>bulkhead exec {sb.name}</code>.
+        Or open a shell from a terminal: <code>bulkhead exec {sb.name}</code>.
       </Text>
     </Section>
   );

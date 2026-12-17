@@ -61,3 +61,23 @@ describe('requests', () => {
     expect(isAuthError(await api.daemon().catch((e: unknown) => e))).toBe(true);
   });
 });
+
+describe('terminal', () => {
+  it('opens a WebSocket with the token as a subprotocol, never in the URL', async () => {
+    const { openTerminal } = await import('./api');
+    localStorage.setItem('bulkhead-web-token', 'tok123');
+    const made: { url: string; protocols: string[] }[] = [];
+    class FakeWS {
+      binaryType = '';
+      constructor(url: string, protocols: string[]) {
+        made.push({ url, protocols });
+      }
+    }
+    vi.stubGlobal('WebSocket', FakeWS);
+    const ws = openTerminal('my box', 30, 100) as unknown as FakeWS;
+    expect(made[0]?.url).toBe(`ws://${window.location.host}/api/v1/sandboxes/my%20box/terminal?rows=30&cols=100`);
+    expect(made[0]?.url).not.toContain('tok123');
+    expect(made[0]?.protocols).toEqual(['bulkhead.v1', 'bulkhead.token.tok123']);
+    expect(ws.binaryType).toBe('arraybuffer');
+  });
+});

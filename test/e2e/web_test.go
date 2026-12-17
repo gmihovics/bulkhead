@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,16 +15,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
-// bulkhead-web relays to the real daemon, and refuses what it must.
-func TestWebUI(t *testing.T) {
-	bin := filepath.Join(filepath.Dir(cliBin), "bulkhead-web")
-	if r, err := exec.Command(bin, "--addr", "0.0.0.0:0").CombinedOutput(); err == nil || !strings.Contains(string(r), "only loopback") {
-		t.Errorf("listening on all interfaces must be refused: %v %s", err, r)
-	}
-
-	cmd := exec.Command(bin, "--addr", "127.0.0.1:0")
+// startWeb runs bulkhead-web against the e2e daemon and returns its
+// address and token.
+func startWeb(t *testing.T) (*url.URL, string) {
+	t.Helper()
+	cmd := exec.Command(filepath.Join(filepath.Dir(cliBin), "bulkhead-web"), "--addr", "127.0.0.1:0")
 	cmd.Env = append(os.Environ(), "BULKHEAD_HOME="+home)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -41,8 +41,17 @@ func TestWebUI(t *testing.T) {
 	if err != nil || u.Hostname() != "127.0.0.1" || !strings.HasPrefix(u.Fragment, "token=") {
 		t.Fatalf("printed address %q", line)
 	}
+	return u, strings.TrimPrefix(u.Fragment, "token=")
+}
+
+// bulkhead-web relays to the real daemon, and refuses what it must.
+func TestWebUI(t *testing.T) {
+	bin := filepath.Join(filepath.Dir(cliBin), "bulkhead-web")
+	if r, err := exec.Command(bin, "--addr", "0.0.0.0:0").CombinedOutput(); err == nil || !strings.Contains(string(r), "only loopback") {
+		t.Errorf("listening on all interfaces must be refused: %v %s", err, r)
+	}
+	u, token := startWeb(t)
 	base := "http://" + u.Host
-	token := strings.TrimPrefix(u.Fragment, "token=")
 
 	call := func(method, path, tok, host string) (int, string) {
 		t.Helper()
@@ -93,4 +102,47 @@ func TestWebUI(t *testing.T) {
 	if code, body := call("GET", "/", "", ""); code != 200 && code != 503 {
 		t.Errorf("GET / = %d %s", code, body)
 	}
+}
+
+// A login shell in a real sandbox, through bulkhead-web's WebSocket.
+func TestWebTerminal(t *testing.T) {
+	name := sandbox(t, "")
+	mustCLI(t, "start", name)
+	u, token := startWeb(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, "ws://"+u.Host+"/api/v1/sandboxes/"+name+"/terminal?rows=30&cols=100", &websocket.DialOptions{
+		HTTPHeader:   http.Header{"Origin": {"http://" + u.Host}},
+		Subprotocols: []string{"bulkhead.v1", "bulkhead.token." + token},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	var out strings.Builder
+	readUntil := func(want string) {
+		t.Helper()
+		for !strings.Contains(out.String(), want) {
+			typ, b, err := c.Read(ctx)
+			if err != nil {
+				t.Fatalf("waiting for %q: %v\noutput so far:\n%s", want, err, out.String())
+			}
+			if typ == websocket.MessageBinary {
+				out.Write(b)
+			} else {
+				out.WriteString("<" + string(b) + ">")
+			}
+		}
+	}
+	c.Write(ctx, websocket.MessageBinary, []byte("stty size; echo answer=$((6*7))\n"))
+	readUntil("answer=42")
+	if !strings.Contains(out.String(), "30 100") {
+		t.Errorf("the terminal size should reach the shell:\n%s", out.String())
+	}
+	c.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","rows":50,"cols":132}`))
+	c.Write(ctx, websocket.MessageBinary, []byte("stty size\n"))
+	readUntil("50 132")
+	c.Write(ctx, websocket.MessageBinary, []byte("exit 5\n"))
+	readUntil(`<{"type":"exit","code":5}>`)
 }

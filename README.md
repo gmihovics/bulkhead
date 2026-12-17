@@ -429,8 +429,8 @@ even with no daemon running. `bulkhead stop` is what stops a sandbox.
 `bulkhead-web` is a separate program that serves a browser UI for the
 daemon: status, sandboxes (create, start, stop, remove), egress policy with
 the live allow/deny log, credentials (add, edit, delete) and grants, secrets
-(add, replace, delete, lock, unlock), logs, and restarting or stopping the
-daemon. It talks only to the daemon's socket, so it cannot start a stopped
+(add, replace, delete, lock, unlock), logs, a terminal into a running
+sandbox, and restarting or stopping the daemon. It talks only to the daemon's socket, so it cannot start a stopped
 daemon.
 
 ```sh
@@ -444,8 +444,9 @@ addresses. API calls need the token (as a bearer header, never a cookie),
 and requests for other host names or from other origins are refused, so
 websites cannot reach it through your browser. Secret values can be written
 but never read back. Setting up the store, changing unlock methods (which
-handle the recovery key), starting the daemon, and a shell into a sandbox
-stay in the CLI.
+handle the recovery key) and starting the daemon stay in the CLI. The
+terminal is a WebSocket; since any site can open one to a local port, it
+requires this page's own `Origin` as well as the token.
 
 ### Files
 

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gmihovics/bulkhead/internal/api"
@@ -48,12 +49,24 @@ func TestSecretChangesSurviveOutdatedSupervisor(t *testing.T) {
 	if err := st.SaveSandbox(store.Sandbox{Name: "stopped"}); err != nil {
 		t.Fatal(err)
 	}
-	// "old" answers like a supervisor that predates PUT /secrets.
+	// "old" answers like a supervisor from an older bulkhead: status
+	// without a protocol version, and no route the update could use.
 	l, err := net.Listen("unix", st.SupervisorSocket("old"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: http.NotFoundHandler()}
+	var pushes atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"state":"running","pid":1}`))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/secrets" {
+			pushes.Add(1)
+		}
+		http.NotFound(w, r)
+	})
+	srv := &http.Server{Handler: mux}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
 
@@ -87,6 +100,19 @@ func TestSecretChangesSurviveOutdatedSupervisor(t *testing.T) {
 	check("set", res, err)
 	res, err = d.DeleteSecret(ctx, "tok")
 	check("delete", res, err)
+
+	if n := pushes.Load(); n != 0 {
+		t.Errorf("sent %d updates to a supervisor that cannot decode them", n)
+	}
+	sbs, err := d.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sb := range sbs {
+		if sb.Name == "old" && (sb.Supervisor == nil || !sb.Supervisor.Outdated) {
+			t.Errorf("old sandbox should be listed as outdated: %+v", sb.Supervisor)
+		}
+	}
 
 	// Only sandboxes using the secret are pushed to.
 	if res, err := d.SetSecret(ctx, "unused", []byte("v"), []string{"other.example"}); err != nil || len(res.Warnings) != 0 {

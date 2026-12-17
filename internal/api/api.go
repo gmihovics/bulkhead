@@ -185,6 +185,19 @@ const (
 type SandboxStatus struct {
 	store.Sandbox
 	State State `json:"state"`
+	// Supervisor describes the process running the sandbox, when it runs.
+	Supervisor *SupervisorInfo `json:"supervisor,omitempty"`
+}
+
+// SupervisorInfo describes a running sandbox's supervisor.
+type SupervisorInfo struct {
+	PID      int    `json:"pid"`
+	Build    string `json:"build,omitempty"`
+	Protocol int    `json:"protocol"`
+	// Outdated means it was started by a bulkhead with another daemon–
+	// supervisor protocol: it keeps working with what it has, but cannot
+	// take credential changes until the sandbox is restarted.
+	Outdated bool `json:"outdated"`
 }
 
 type Error struct {

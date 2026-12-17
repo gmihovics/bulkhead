@@ -64,6 +64,12 @@ socket paths to 104 bytes), so:
   supervisor dies, so a crashed sandbox can always be started again.
 - **The VM's life is the supervisor's.** vz VMs live in its process; the
   cloud-hypervisor child has `Pdeathsig`. SIGTERM powers the guest off cleanly.
+- **Supervisors outlive upgrades.** Each reports `version.SupervisorProtocol`
+  in `GET /status`; the daemon flags one with another protocol (or none, from
+  before it existed) as outdated in `ls`, `daemon status` and the web UI,
+  and stops sending it updates it could not decode. It keeps running with
+  what it holds until restarted. The protocol is bumped only when the
+  daemon–supervisor API changes incompatibly.
 - **Config changes go through files.** The daemon saves `sandbox.json` and
   asks the supervisor to `reload`; files stay the single source of truth.
 

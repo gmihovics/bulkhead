@@ -34,6 +34,7 @@ import (
 	"github.com/gmihovics/bulkhead/internal/netutil"
 	"github.com/gmihovics/bulkhead/internal/proxy"
 	"github.com/gmihovics/bulkhead/internal/store"
+	"github.com/gmihovics/bulkhead/internal/version"
 	"github.com/gmihovics/bulkhead/internal/vmm"
 )
 
@@ -50,6 +51,10 @@ type Status struct {
 	State     string    `json:"state"`
 	PID       int       `json:"pid"`
 	StartedAt time.Time `json:"startedAt"`
+	// Protocol is version.SupervisorProtocol of the bulkhead that started
+	// this supervisor; 0 from supervisors that predate it.
+	Protocol int    `json:"protocol"`
+	Build    string `json:"build,omitempty"`
 }
 
 type Options struct {
@@ -201,7 +206,8 @@ func acquireLock(path string, wait time.Duration) (*os.File, error) {
 func (s *supervisor) status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Status{State: StateStarting, PID: os.Getpid(), StartedAt: s.startedAt}
+	st := Status{State: StateStarting, PID: os.Getpid(), StartedAt: s.startedAt,
+		Protocol: version.SupervisorProtocol, Build: version.Build()}
 	switch {
 	case s.stopping:
 		st.State = StateStopping

@@ -46,10 +46,16 @@ export function SandboxDetail({ name }: { name: string }) {
       <Group justify="space-between">
         <Group>
           <Title order={2}>{s.name}</Title>
-          <StateBadge state={s.state} />
+          <StateBadge state={s.state} supervisor={s.supervisor} />
         </Group>
         <SandboxActions sb={s} onChange={sb.refresh} onRemove={() => setRemoving(true)} />
       </Group>
+      {s.supervisor?.outdated && (
+        <Alert color="orange" title="Restart needed">
+          This sandbox was started by an older bulkhead. It keeps working with the credentials it has, but credential
+          and secret changes reach it only after a restart: Stop, then Start.
+        </Alert>
+      )}
       <Info sb={s} />
       <SimpleGrid cols={{ base: 1, md: 2 }}>
         <PolicyEditor sb={s} onChange={sb.refresh} />

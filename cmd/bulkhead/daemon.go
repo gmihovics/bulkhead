@@ -346,6 +346,15 @@ func sandboxSummary(sbs []api.SandboxStatus) string {
 	if len(running) > 0 {
 		sum += " (" + strings.Join(running, ", ") + ")"
 	}
+	var outdated []string
+	for _, sb := range sbs {
+		if sb.Supervisor != nil && sb.Supervisor.Outdated {
+			outdated = append(outdated, sb.Name)
+		}
+	}
+	if len(outdated) > 0 {
+		sum += "; restart to apply updates: " + strings.Join(outdated, ", ")
+	}
 	return sum
 }
 

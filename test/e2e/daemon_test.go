@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"os"
 	"regexp"
 	"strconv"
@@ -10,6 +11,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/gmihovics/bulkhead/internal/client"
+	"github.com/gmihovics/bulkhead/internal/version"
 )
 
 var pidRE = regexp.MustCompile(`pid (\d+)`)
@@ -69,6 +73,17 @@ func TestDaemonLifecycle(t *testing.T) {
 			t.Errorf("status lacks %q:\n%s", want, st)
 		}
 	}
+	// Its supervisor speaks the current protocol.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	got, err := client.New(testStore.SocketPath()).Get(ctx, name)
+	if err != nil || got.Supervisor == nil || got.Supervisor.Protocol != version.SupervisorProtocol || got.Supervisor.Outdated {
+		t.Errorf("supervisor info: %+v %v", got.Supervisor, err)
+	}
+	if strings.Contains(mustCLI(t, "ls"), "older bulkhead") {
+		t.Error("a current sandbox must not be flagged as outdated")
+	}
+
 	// The started daemon serves the sandbox it adopted.
 	if out := mustCLI(t, "exec", name, "--", "echo", "ok"); strings.TrimSpace(out) != "ok" {
 		t.Errorf("exec: %q", out)

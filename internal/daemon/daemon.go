@@ -27,6 +27,7 @@ import (
 	"github.com/gmihovics/bulkhead/internal/secrets"
 	"github.com/gmihovics/bulkhead/internal/store"
 	"github.com/gmihovics/bulkhead/internal/supervisor"
+	"github.com/gmihovics/bulkhead/internal/version"
 )
 
 var (
@@ -121,11 +122,18 @@ func (d *Daemon) supervisor(name string) *supervisor.Client {
 }
 
 func (d *Daemon) state(ctx context.Context, name string) api.State {
+	st, _ := d.probe(ctx, name)
+	return st
+}
+
+// probe asks a sandbox's supervisor how it is, and describes the
+// supervisor when one runs.
+func (d *Daemon) probe(ctx context.Context, name string) (api.State, *api.SupervisorInfo) {
 	d.startMu.Lock()
 	starting := d.starting[name]
 	d.startMu.Unlock()
 	if starting {
-		return api.StateStarting
+		return api.StateStarting, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
@@ -134,15 +142,17 @@ func (d *Daemon) state(ctx context.Context, name string) api.State {
 		if !errors.Is(err, supervisor.ErrNotRunning) {
 			d.log.Warn("supervisor status", "name", name, "err", err)
 		}
-		return api.StateStopped
+		return api.StateStopped, nil
 	}
+	info := &api.SupervisorInfo{PID: st.PID, Build: st.Build, Protocol: st.Protocol,
+		Outdated: st.Protocol != version.SupervisorProtocol}
 	switch st.State {
 	case supervisor.StateRunning:
-		return api.StateRunning
+		return api.StateRunning, info
 	case supervisor.StateStopping:
-		return api.StateStopping
+		return api.StateStopping, info
 	default:
-		return api.StateStarting
+		return api.StateStarting, info
 	}
 }
 
@@ -157,7 +167,8 @@ func (d *Daemon) List(ctx context.Context) ([]api.SandboxStatus, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out[i] = api.SandboxStatus{Sandbox: sb, State: d.state(ctx, sb.Name)}
+			state, sup := d.probe(ctx, sb.Name)
+			out[i] = api.SandboxStatus{Sandbox: sb, State: state, Supervisor: sup}
 		}()
 	}
 	wg.Wait()
@@ -169,7 +180,8 @@ func (d *Daemon) Get(ctx context.Context, name string) (api.SandboxStatus, error
 	if err != nil {
 		return api.SandboxStatus{}, err
 	}
-	return api.SandboxStatus{Sandbox: sb, State: d.state(ctx, name)}, nil
+	state, sup := d.probe(ctx, name)
+	return api.SandboxStatus{Sandbox: sb, State: state, Supervisor: sup}, nil
 }
 
 func (d *Daemon) Create(ctx context.Context, req api.CreateRequest) (store.Sandbox, error) {

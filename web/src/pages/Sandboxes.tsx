@@ -39,7 +39,7 @@ export function Sandboxes() {
                   <Anchor href={href({ page: 'sandbox', name: sb.name })}>{sb.name}</Anchor>
                 </Table.Td>
                 <Table.Td style={{ whiteSpace: 'nowrap' }}>
-                  <StateBadge state={sb.state} />
+                  <StateBadge state={sb.state} supervisor={sb.supervisor} />
                 </Table.Td>
                 <Table.Td>{sb.image}</Table.Td>
                 <Table.Td>

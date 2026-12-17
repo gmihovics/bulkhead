@@ -24,6 +24,9 @@ export function Overview() {
               Running, pid {daemon.data.pid}, up {duration(Date.now() - new Date(daemon.data.startedAt).getTime())}
             </Text>
             {daemon.data.build && <Text c="dimmed" size="sm">build {daemon.data.build}</Text>}
+            <Text c="dimmed" size="sm">
+              {daemon.data.service ? `starts at login (${daemon.data.service})` : 'started by hand (bulkhead daemon install starts it at login)'}
+            </Text>
             <Text c="dimmed" size="xs">
               Restart picks up a new bulkhead binary; sandboxes are not affected.
             </Text>

@@ -59,6 +59,14 @@ socket paths to 104 bytes), so:
   a pipe that it has initialized, and only then exits; the successor waits
   for the lock and takes the socket. A successor that fails or does not
   report within 30 s is killed and the old daemon keeps running.
+- **Login services.** `daemon install` writes a launchd agent or systemd user
+  unit running `daemon run` with `BULKHEAD_SERVICE` set and only `PATH` and
+  `BULKHEAD_HOME` besides, never the caller's environment. It is restarted
+  on a non-zero exit only, so `daemon stop` sticks; supervisors are left
+  alone when it stops (`AbandonProcessGroup`, `KillMode=process`). Under a
+  service, restart starts the successor only to check that it initializes,
+  then exits non-zero so the service manager runs the new binary and keeps
+  managing it.
 - **One supervisor per sandbox** is guaranteed by an exclusive `flock` on
   `sandboxes/<name>/supervisor.lock`, released by the kernel if the
   supervisor dies, so a crashed sandbox can always be started again.

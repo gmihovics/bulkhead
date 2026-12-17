@@ -41,7 +41,8 @@ func daemonCmd(a *app) *cobra.Command {
 			"start` inherits from the shell it is run in.",
 		Args: cobra.NoArgs,
 	}
-	cmd.AddCommand(daemonRunCmd(), daemonStartCmd(), daemonStopCmd(), daemonRestartCmd(), daemonStatusCmd(a), daemonLogsCmd())
+	cmd.AddCommand(daemonRunCmd(), daemonStartCmd(), daemonStopCmd(), daemonRestartCmd(), daemonStatusCmd(a), daemonLogsCmd(),
+		daemonInstallCmd(), daemonUninstallCmd())
 	return cmd
 }
 
@@ -86,11 +87,14 @@ func daemonRunCmd() *cobra.Command {
 				return err
 			}
 			// Started by `daemon restart`: tell the old daemon we are up.
-			ready, err := d.TakeOver()
+			ready, checkOnly, err := d.TakeOver()
 			if err != nil {
 				return err
 			}
 			ready()
+			if checkOnly {
+				return nil // the service manager starts the real successor
+			}
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			// Sandboxes have their own supervisors and keep running after
@@ -122,6 +126,18 @@ func daemonStartCmd() *cobra.Command {
 				return nil
 			} else if !errors.Is(err, client.ErrDaemonDown) {
 				return err
+			}
+			// Installed as a login service: start it there, so it stays managed.
+			if _, ok := serviceInstalled(serviceName(s.Root)); ok {
+				if err := startService(serviceName(s.Root)); err != nil {
+					return err
+				}
+				if err := waitForDaemon(cmd, c); err != nil {
+					return err
+				}
+				st, _ := c.DaemonStatus(ctx)
+				fmt.Printf("daemon started by the login service (pid %d); logs: bulkhead daemon logs\n", st.PID)
+				return nil
 			}
 
 			logPath := s.DaemonLog()
@@ -219,24 +235,55 @@ func daemonStopCmd() *cobra.Command {
 			} else if err != nil {
 				return err
 			}
-			if err := c.StopDaemon(ctx); err != nil {
+			if err := stopAndWait(cmd, c, st.PID); err != nil {
 				return err
-			}
-			// Done when the process is gone, not just the socket.
-			deadline := time.Now().Add(daemonStopTimeout)
-			for syscall.Kill(st.PID, 0) == nil {
-				if time.Now().After(deadline) {
-					return fmt.Errorf("the daemon (pid %d) did not exit within %s", st.PID, daemonStopTimeout)
-				}
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(100 * time.Millisecond):
-				}
 			}
 			fmt.Println("daemon stopped; sandboxes keep running")
 			return nil
 		},
+	}
+}
+
+// stopAndWait asks the daemon to stop and waits until its process is gone,
+// not just its socket.
+func stopAndWait(cmd *cobra.Command, c *client.Client, pid int) error {
+	ctx := cmd.Context()
+	if err := c.StopDaemon(ctx); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(daemonStopTimeout)
+	for syscall.Kill(pid, 0) == nil {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the daemon (pid %d) did not exit within %s", pid, daemonStopTimeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
+// waitForDaemon waits until a daemon answers and returns its status.
+func waitForDaemon(cmd *cobra.Command, c *client.Client) error {
+	ctx := cmd.Context()
+	deadline := time.Now().Add(daemonStartTimeout)
+	for {
+		pctx, cancel := context.WithTimeout(ctx, time.Second)
+		_, err := c.DaemonStatus(pctx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the daemon did not answer within %s; see bulkhead daemon logs", daemonStartTimeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 
@@ -255,6 +302,11 @@ func daemonRestartCmd() *cobra.Command {
 				return err
 			}
 			ctx := cmd.Context()
+			old, err := c.DaemonStatus(ctx)
+			if err != nil {
+				return err
+			}
+			// 0: a service manager starts the new daemon; any new pid will do.
 			pid, err := c.RestartDaemon(ctx)
 			if err != nil {
 				return err
@@ -264,8 +316,8 @@ func daemonRestartCmd() *cobra.Command {
 				pctx, cancel := context.WithTimeout(ctx, time.Second)
 				st, err := c.DaemonStatus(pctx)
 				cancel()
-				if err == nil && st.PID == pid {
-					fmt.Printf("daemon restarted (pid %d)\n", pid)
+				if err == nil && (st.PID == pid || pid == 0 && st.PID != old.PID) {
+					fmt.Printf("daemon restarted (pid %d)\n", st.PID)
 					return nil
 				}
 				if time.Now().After(deadline) {
@@ -320,9 +372,17 @@ func daemonStatusCmd(a *app) *cobra.Command {
 			if st.Build != "" {
 				build = ", build " + st.Build
 			}
+			if st.Service != "" {
+				build += ", run by " + st.Service
+			}
 			line("daemon", "running (pid %d, up %s%s)", st.PID, time.Since(st.StartedAt).Round(time.Second), build)
 			line("home", "%s", st.Home)
 			line("log", "%s", s.DaemonLog())
+			if where, ok := serviceInstalled(serviceName(s.Root)); ok {
+				line("at login", "yes (%s)", where)
+			} else {
+				line("at login", "no (bulkhead daemon install)")
+			}
 			line("sandboxes", "%s", sandboxSummary(sbs))
 			line("secrets", "%s", secretsSummary(sec))
 			line("credentials", "%s", credentialsSummary(creds))

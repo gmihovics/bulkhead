@@ -73,6 +73,13 @@ func (d *Daemon) Serve(ctx context.Context, socketPath string) error {
 		return err
 	}
 	<-stopped
+	d.mu.Lock()
+	bySupervisor := d.restartBySupervisor
+	d.mu.Unlock()
+	if bySupervisor {
+		d.log.Info("exiting for the service manager to start the new daemon; sandboxes keep running")
+		return ErrRestartBySupervisor
+	}
 	d.log.Info("stopped; sandboxes keep running")
 	return nil
 }
@@ -81,7 +88,7 @@ func (d *Daemon) Serve(ctx context.Context, socketPath string) error {
 func (d *Daemon) Status() api.DaemonStatus {
 	d.shutdownMu.Lock()
 	defer d.shutdownMu.Unlock()
-	return api.DaemonStatus{PID: os.Getpid(), StartedAt: d.startedAt, Build: version.Build(), Home: d.store.Root}
+	return api.DaemonStatus{PID: os.Getpid(), StartedAt: d.startedAt, Build: version.Build(), Home: d.store.Root, Service: Supervised()}
 }
 
 // Shutdown makes Serve return once in-flight requests finish.

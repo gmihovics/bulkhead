@@ -400,6 +400,7 @@ bulkhead daemon start          # in the background; does nothing if running
 bulkhead daemon status         # pid, uptime, sandboxes, secret store, credentials
 bulkhead daemon logs [-f]      # ~/.bulkhead/daemon.log
 bulkhead daemon restart        # after an upgrade: the binary on disk takes over
+bulkhead daemon install        # start at login (launchd / systemd user unit); uninstall to undo
 bulkhead daemon stop
 bulkhead daemon run [--debug]  # in the foreground, logging to stderr
 ```
@@ -407,6 +408,13 @@ bulkhead daemon run [--debug]  # in the foreground, logging to stderr
 `daemon restart` starts the new daemon first and only stops the old one
 once the new one has initialized, so a broken build leaves the old daemon
 running.
+
+`daemon install` runs the daemon as a login service: the service manager
+restarts it after a crash, but not after `daemon stop`; `daemon start` and
+`daemon restart` go through it. A service does not inherit your shell, so
+`valueEnv` credentials are unavailable to it; keep those values in the
+secret store, which unlocks at login with the Keychain or a key file. The
+systemd unit has not been validated on Linux yet.
 
 `daemon start` passes on the environment of the shell it runs in, which
 `valueEnv` credentials read. Only one daemon runs per state directory.

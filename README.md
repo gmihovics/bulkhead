@@ -448,6 +448,28 @@ handle the recovery key) and starting the daemon stay in the CLI. The
 terminal is a WebSocket; since any site can open one to a local port, it
 requires this page's own `Origin` as well as the token.
 
+### Sharing a sandbox
+
+A share lets someone else see one sandbox (its status, egress and console
+logs) and open a terminal in it, and nothing more: no other sandbox, no
+secrets, credentials, policy or daemon control. Shares expire (8 hours by
+default, at most 7 days) and can be revoked; revoking closes their open
+terminals within seconds. Only a hash of each token is stored.
+
+```sh
+bin/bulkhead-web --share-addr 127.0.0.1:7401 --share-host mac.tailnet.ts.net
+bulkhead share create box --label alice --expires 2h --url https://mac.tailnet.ts.net
+bulkhead share ls
+bulkhead share revoke ID
+```
+
+`share create` prints a link, once. Open it in a browser, or from a terminal
+on any machine with `bulkhead connect LINK` (`--status` for a summary); that
+needs no daemon of its own. The share listener is meant to be reached
+through a tunnel or overlay network (Tailscale, Headscale, Cloudflare
+Tunnel, NetBird) that forwards to it; `--share-host` names the host it is
+reached by.
+
 ### Files
 
 State lives in `~/.bulkhead` (`/var/lib/bulkhead` for a root daemon on
@@ -457,6 +479,7 @@ Linux; override with `BULKHEAD_HOME`):
 | --- | --- |
 | `config.json` | Credentials, default allowlist, trusted CAs |
 | `secrets.db` | Encrypted secret store |
+| `shares.json` | Shares: sandbox, expiry, and a hash of each token |
 | `daemon.log` | Log of the daemon started by `daemon start` (rotated to `daemon.log.1` at 10 MiB) |
 | `daemon.pid` | Lock held by the running daemon, with its pid |
 | `kernel/vmlinux` | Guest kernel |

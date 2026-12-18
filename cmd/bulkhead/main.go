@@ -76,6 +76,8 @@ func newRoot() *app {
 	}
 	a.root.AddCommand(
 		daemonCmd(a),
+		shareCmd(),
+		connectCmd(a),
 		imageCmd(),
 		createCmd(),
 		startCmd(),

@@ -1,0 +1,289 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
+	"github.com/gmihovics/bulkhead/internal/api"
+)
+
+const defaultShareURL = "http://127.0.0.1:7401"
+
+func shareCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "share",
+		Short: "Let someone else see and use one sandbox",
+		Long: "A share gives whoever holds its link one sandbox: its status, egress and\n" +
+			"console logs, and a terminal. Nothing else: no other sandbox, secrets,\n" +
+			"credentials, policy or daemon control. Shares expire (8h by default) and\n" +
+			"can be revoked at any time, which also closes their open terminals.\n\n" +
+			"bulkhead-web serves them with --share-addr; reach that through a tunnel or\n" +
+			"overlay network and pass its address to `share create --url`. Open a link\n" +
+			"in a browser, or from a terminal with `bulkhead connect LINK`.",
+	}
+	cmd.AddCommand(shareCreateCmd(), shareLsCmd(), shareRevokeCmd())
+	return cmd
+}
+
+func shareCreateCmd() *cobra.Command {
+	var expires, label, base string
+	cmd := &cobra.Command{
+		Use:   "create SANDBOX",
+		Short: "Create a share link (shown once)",
+		Example: "  bulkhead share create box --label alice --expires 2h --url https://mac.tailnet.ts.net\n" +
+			"  bulkhead connect 'https://mac.tailnet.ts.net/s/#share=...'",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			u, err := url.Parse(base)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("--url %q: give the address the share listener is reached at, like https://host", base)
+			}
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			res, err := c.CreateShare(cmd.Context(), api.ShareRequest{Sandbox: args[0], Expires: expires, Label: label})
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%s/s/#share=%s\n", strings.TrimSuffix(u.String(), "/"), res.Token)
+			fmt.Fprintf(os.Stderr, "share %s for %s, until %s; this link is shown once. Revoke: bulkhead share revoke %s\n",
+				res.ID, res.Sandbox, res.ExpiresAt.Local().Format(time.DateTime), res.ID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&expires, "expires", "", "how long it lasts, e.g. 2h (default 8h, at most 168h)")
+	cmd.Flags().StringVar(&label, "label", "", "who it is for, as a reminder in share ls")
+	cmd.Flags().StringVar(&base, "url", defaultShareURL, "where the share listener (bulkhead-web --share-addr) is reached")
+	return cmd
+}
+
+func shareLsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "ls",
+		Short: "List shares that have not expired",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			list, err := c.Shares(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if len(list) == 0 {
+				fmt.Println("no shares")
+				return nil
+			}
+			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "ID\tSANDBOX\tLABEL\tEXPIRES")
+			for _, s := range list {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.ID, s.Sandbox, orDash(s.Label), s.ExpiresAt.Local().Format(time.DateTime))
+			}
+			return tw.Flush()
+		},
+	}
+}
+
+func shareRevokeCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "revoke ID...",
+		Short: "End shares now (their open terminals close within seconds)",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			var errs []error
+			for _, id := range args {
+				if err := c.RevokeShare(cmd.Context(), id); err != nil {
+					errs = append(errs, err)
+				} else {
+					fmt.Printf("revoked %s\n", id)
+				}
+			}
+			return errors.Join(errs...)
+		},
+	}
+}
+
+// shareLink splits a share link into the listener's base URL and token.
+func shareLink(link string) (base *url.URL, token string, err error) {
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, "", errors.New("not a share link (expected https://host/s/#share=...)")
+	}
+	frag, _ := url.ParseQuery(u.Fragment)
+	if token = frag.Get("share"); token == "" {
+		return nil, "", errors.New("the link has no #share=... part; copy the whole link")
+	}
+	return &url.URL{Scheme: u.Scheme, Host: u.Host}, token, nil
+}
+
+func connectCmd(a *app) *cobra.Command {
+	var status bool
+	cmd := &cobra.Command{
+		Use:   "connect LINK",
+		Short: "Open a terminal in a sandbox someone shared with you",
+		Long: "Open a terminal in a shared sandbox, from its share link. Needs no daemon.\n" +
+			"The link carries the access: keep it private, as you would a password.",
+		Example: "  bulkhead connect 'https://mac.tailnet.ts.net/s/#share=...'\n" +
+			"  bulkhead connect --status 'https://mac.tailnet.ts.net/s/#share=...'",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			base, token, err := shareLink(args[0])
+			if err != nil {
+				return err
+			}
+			if status {
+				return printShareStatus(cmd.Context(), base, token)
+			}
+			code, err := connectTerminal(cmd.Context(), base, token)
+			a.exitCode = code
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&status, "status", false, "show the shared sandbox's status instead of opening a terminal")
+	return cmd
+}
+
+func printShareStatus(ctx context.Context, base *url.URL, token string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String()+"/s/api/share", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return shareError(resp)
+	}
+	var st struct {
+		Sandbox   string    `json:"sandbox"`
+		State     string    `json:"state"`
+		Image     string    `json:"image"`
+		Label     string    `json:"label"`
+		ExpiresAt time.Time `json:"expiresAt"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		return err
+	}
+	fmt.Printf("sandbox:  %s (%s)\nimage:    %s\nexpires:  %s\n", st.Sandbox, st.State, st.Image, st.ExpiresAt.Local().Format(time.DateTime))
+	if st.Label != "" {
+		fmt.Printf("label:    %s\n", st.Label)
+	}
+	return nil
+}
+
+func shareError(resp *http.Response) error {
+	var e api.Error
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&e) == nil && e.Error != "" {
+		return errors.New(e.Error)
+	}
+	return fmt.Errorf("share listener answered %s", resp.Status)
+}
+
+// connectTerminal runs an interactive terminal over the share's WebSocket
+// and returns the remote shell's exit code.
+func connectTerminal(ctx context.Context, base *url.URL, token string) (int, error) {
+	inFd, outFd := int(os.Stdin.Fd()), int(os.Stdout.Fd())
+	if !term.IsTerminal(inFd) || !term.IsTerminal(outFd) {
+		return 1, errors.New("connect needs a terminal")
+	}
+	cols, rows, err := term.GetSize(outFd)
+	if err != nil {
+		cols, rows = 80, 24
+	}
+	scheme := "ws"
+	if base.Scheme == "https" {
+		scheme = "wss"
+	}
+	wsURL := fmt.Sprintf("%s://%s/s/api/terminal?rows=%d&cols=%d", scheme, base.Host, rows, cols)
+	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ws, resp, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{Subprotocols: []string{"bulkhead.v1", "bulkhead.share." + token}})
+	cancel()
+	if err != nil {
+		if resp != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+			return 1, shareError(resp)
+		}
+		return 1, err
+	}
+	defer ws.CloseNow()
+	ws.SetReadLimit(1 << 20)
+
+	old, err := term.MakeRaw(inFd)
+	if err != nil {
+		return 1, err
+	}
+	defer term.Restore(inFd, old)
+
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	winch := make(chan os.Signal, 1)
+	signal.Notify(winch, syscall.SIGWINCH)
+	defer signal.Stop(winch)
+	go func() {
+		for range winch {
+			if c, r, err := term.GetSize(outFd); err == nil {
+				b, _ := json.Marshal(map[string]any{"type": "resize", "rows": r, "cols": c})
+				ws.Write(ctx, websocket.MessageText, b)
+			}
+		}
+	}()
+	go func() {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if n > 0 && ws.Write(ctx, websocket.MessageBinary, buf[:n]) != nil {
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	for {
+		typ, data, err := ws.Read(ctx)
+		if err != nil {
+			term.Restore(inFd, old)
+			return 1, errors.New("\r\nconnection closed")
+		}
+		if typ == websocket.MessageBinary {
+			os.Stdout.Write(data)
+			continue
+		}
+		var m struct {
+			Type    string `json:"type"`
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(data, &m) != nil {
+			continue
+		}
+		term.Restore(inFd, old)
+		if m.Type == "exit" {
+			return m.Code, nil
+		}
+		return 1, fmt.Errorf("\r\n%s", m.Message)
+	}
+}

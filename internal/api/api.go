@@ -63,6 +63,35 @@ type DaemonStatus struct {
 	Service string `json:"service,omitempty"`
 }
 
+// ShareRequest creates a share: access to one sandbox (status, egress and
+// console logs, terminal) for whoever holds its token.
+type ShareRequest struct {
+	Sandbox string `json:"sandbox"`
+	// Expires is a Go duration ("8h"); empty for the default. Capped.
+	Expires string `json:"expires,omitempty"`
+	Label   string `json:"label,omitempty"` // who it is for, as a reminder
+}
+
+// Share describes a share. Its token is only returned when it is created.
+type Share struct {
+	ID        string    `json:"id"`
+	Sandbox   string    `json:"sandbox"`
+	Label     string    `json:"label,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// ShareCreated is a new share and its token, shown once.
+type ShareCreated struct {
+	Share
+	Token string `json:"token"`
+}
+
+// ShareCheck asks the daemon which share a token opens.
+type ShareCheck struct {
+	Token string `json:"token"`
+}
+
 // SecretsResult reports a secret store change (unlock, set, delete). The
 // change itself succeeded; Warnings name running sandboxes that could not
 // be given the new values.

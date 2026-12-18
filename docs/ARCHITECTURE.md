@@ -119,6 +119,19 @@ relays bytes, for API clients that cannot reach the socket. Every hop
 propagates half-close (`netutil.Splice`), which keeps exit codes from being
 lost.
 
+**Shares.** The daemon keeps shares in `shares.json` with only the SHA-256 of
+each token, and answers `POST /v1/shares/check` with the share a token opens
+(revoked, expired and unknown tokens look the same). `bulkhead-web
+--share-addr` serves a separate, share-only handler under `/s/`: the UI,
+plus `/s/api/share`, `/s/api/egress`, `/s/api/logs/console` and the terminal
+WebSocket, all for the share's one sandbox; nothing else is routed. Every
+request is checked against the daemon, and open terminals every 5 s, so a
+revoke takes effect at once. The handler answers only the configured host
+names (it sits behind a tunnel or overlay network); a browser's `Origin`
+must name that host, and a request without `Origin` is accepted, since
+only non-browser clients such as `bulkhead connect` omit it. Tokens come as
+a bearer header or, for WebSockets, the subprotocol `bulkhead.share.…`.
+
 ## Isolation model
 
 - **Kernel boundary.** Each sandbox is a VM with its own kernel. A guest root

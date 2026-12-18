@@ -407,3 +407,24 @@ export const imports = {
 export function shareHost(base: string): string {
   return base.replace(/^https?:\/\//, '');
 }
+
+// --- Secret store setup and unlock methods. Changing methods needs the
+// current recovery key (the daemon checks); new recovery keys come from
+// bulkhead-web, which keeps none.
+
+export interface MethodChange {
+  recoveryKey: string; // proof: the current recovery key
+  add?: UnlockMethod;
+  remove?: string; // keychain, keyfile, passphrase or recovery-key
+}
+
+export const secretStore = {
+  newRecoveryKey: async () => (await apiJSON<{ recoveryKey: string }>('POST', '/secrets/recovery-key')).recoveryKey,
+  init: (m: UnlockMethod) => apiJSON<void>('POST', '/v1/secrets/init', m),
+  changeMethods: (c: MethodChange) => apiJSON<void>('POST', '/v1/secrets/methods', c),
+};
+
+/** The last group of a recovery key, which the user types back to confirm. */
+export function lastGroup(key: string): string {
+  return key.split('-').at(-1) ?? '';
+}

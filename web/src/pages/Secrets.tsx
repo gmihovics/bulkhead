@@ -4,6 +4,8 @@ import { api, type SecretInfo, type SecretsStatus, type UnlockMethod } from '../
 import { errorMessage, notifyWarnings, useAction, usePoll } from '../hooks';
 import { ago, dateTime } from '../format';
 import { Section } from '../components/Section';
+import { SecretStoreSetup } from '../components/SecretStoreSetup';
+import { UnlockMethods } from '../components/UnlockMethods';
 
 const namePattern = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 
@@ -20,14 +22,7 @@ export function Secrets() {
   if (!st.data) return null;
   const s = st.data;
   if (!s.initialized) {
-    return (
-      <Section title="Secret store">
-        <Text>
-          The secret store is not set up. Run <Code>bulkhead secret init</Code> in a terminal: it creates a recovery
-          key that is shown once, which this page deliberately never handles.
-        </Text>
-      </Section>
-    );
+    return <SecretStoreSetup keychainSupported={s.keychainSupported} onDone={st.refresh} />;
   }
 
   return (
@@ -53,12 +48,12 @@ export function Secrets() {
           </Group>
           <Text size="sm" c="dimmed">
             Values are encrypted on disk and can be written but never read back, here or through the API. Each is
-          sent only to its hosts, whatever a credential says. Running
-            sandboxes keep the values they hold while the store is locked. Unlock methods change only with the
-            recovery key, in a terminal (<Code>bulkhead secret add-method</Code>).
+            sent only to its hosts, whatever a credential says. Running sandboxes keep the values they hold while the
+            store is locked.
           </Text>
         </Stack>
       </Section>
+      <UnlockMethods status={s} onChange={st.refresh} />
       <Section title="Secrets" actions={<Button onClick={() => setSetting('')}>Add secret</Button>}>
         {s.secrets.length === 0 && <Text>None stored.</Text>}
         {s.secrets.length > 0 && (

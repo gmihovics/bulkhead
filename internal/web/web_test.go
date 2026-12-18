@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -110,8 +111,8 @@ func TestRequestChecks(t *testing.T) {
 		{"share create", call{method: "POST", path: "/api/v1/shares"}, 200},
 		{"share revoke", call{method: "DELETE", path: "/api/v1/shares/abc"}, 200},
 		{"share token check not relayed", call{method: "POST", path: "/api/v1/shares/check"}, 404},
-		{"secret init not relayed", call{method: "POST", path: "/api/v1/secrets/init"}, 404},
-		{"method changes not relayed", call{method: "POST", path: "/api/v1/secrets/methods"}, 404},
+		{"secret init", call{method: "POST", path: "/api/v1/secrets/init"}, 200},
+		{"method changes", call{method: "POST", path: "/api/v1/secrets/methods"}, 200},
 		{"unknown route", call{method: "GET", path: "/api/v2/anything"}, 404},
 		{"wrong method", call{method: "DELETE", path: "/api/v1/daemon"}, 404},
 	} {
@@ -240,5 +241,30 @@ func TestWebConfig(t *testing.T) {
 	empty := newHandler("/nonexistent", token, 7400, testAssets)
 	if rec := do(empty, call{method: "GET", path: "/api/web/config"}); !strings.Contains(rec.Body.String(), `"shareURLs":[]`) {
 		t.Errorf("no share listener: %s", rec.Body)
+	}
+}
+
+func TestRecoveryKeyEndpoint(t *testing.T) {
+	h := newHandler("/nonexistent", token, 7400, testAssets)
+	seen := map[string]bool{}
+	for range 3 {
+		rec := do(h, call{method: "POST", path: "/api/secrets/recovery-key"})
+		var got struct{ RecoveryKey string }
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+		if !regexp.MustCompile(`^[A-Z2-7]{4}(-[A-Z2-7]{4}){8}$`).MatchString(got.RecoveryKey) {
+			t.Errorf("not a recovery key: %q", got.RecoveryKey)
+		}
+		if seen[got.RecoveryKey] {
+			t.Error("recovery keys must be fresh each time")
+		}
+		seen[got.RecoveryKey] = true
+		if rec.Header().Get("Cache-Control") != "no-store" {
+			t.Error("must not be cached")
+		}
+	}
+	if rec := do(h, call{method: "POST", path: "/api/secrets/recovery-key", auth: "none"}); rec.Code != 401 {
+		t.Errorf("without the token: %d", rec.Code)
 	}
 }

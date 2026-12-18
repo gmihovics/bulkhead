@@ -107,6 +107,9 @@ func TestRequestChecks(t *testing.T) {
 		{"token without scheme", call{method: "GET", path: "/api/v1/sandboxes", auth: token}, 401},
 		{"exec not relayed", call{method: "POST", path: "/api/v1/sandboxes/x/exec"}, 404},
 		{"daemon restart", call{method: "POST", path: "/api/v1/daemon/restart"}, 200},
+		{"share create", call{method: "POST", path: "/api/v1/shares"}, 200},
+		{"share revoke", call{method: "DELETE", path: "/api/v1/shares/abc"}, 200},
+		{"share token check not relayed", call{method: "POST", path: "/api/v1/shares/check"}, 404},
 		{"secret init not relayed", call{method: "POST", path: "/api/v1/secrets/init"}, 404},
 		{"method changes not relayed", call{method: "POST", path: "/api/v1/secrets/methods"}, 404},
 		{"unknown route", call{method: "GET", path: "/api/v2/anything"}, 404},
@@ -221,5 +224,21 @@ func TestStatic(t *testing.T) {
 	unbuilt := newHandler("/nonexistent", token, 7400, fstest.MapFS{".gitkeep": {}})
 	if rec := do(unbuilt, call{method: "GET", path: "/", auth: "none"}); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "make web") {
 		t.Errorf("without a UI build: %d %q", rec.Code, rec.Body)
+	}
+}
+
+func TestWebConfig(t *testing.T) {
+	h := newHandler("/nonexistent", token, 7400, testAssets, "https://mac.tailnet.ts.net", "http://127.0.0.1:7401")
+	rec := do(h, call{method: "GET", path: "/api/web/config"})
+	var cfg WebConfig
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &cfg) != nil || len(cfg.ShareURLs) != 2 || cfg.ShareURLs[0] != "https://mac.tailnet.ts.net" {
+		t.Errorf("config: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(h, call{method: "GET", path: "/api/web/config", auth: "none"}); rec.Code != 401 {
+		t.Errorf("config without token: %d", rec.Code)
+	}
+	empty := newHandler("/nonexistent", token, 7400, testAssets)
+	if rec := do(empty, call{method: "GET", path: "/api/web/config"}); !strings.Contains(rec.Body.String(), `"shareURLs":[]`) {
+		t.Errorf("no share listener: %s", rec.Body)
 	}
 }

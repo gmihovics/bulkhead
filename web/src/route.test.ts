@@ -9,6 +9,7 @@ describe('routes', () => {
       { page: 'sandbox', name: 'my.box_1' },
       { page: 'secrets' },
       { page: 'credentials' },
+      { page: 'shares' },
       { page: 'logs' },
     ];
     for (const r of routes) expect(parseRoute(href(r))).toEqual(r);

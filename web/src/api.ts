@@ -32,12 +32,19 @@ export function hasToken(): boolean {
  * server only ever answers with "bulkhead.v1".
  */
 export function openTerminal(name: string, rows: number, cols: number): WebSocket {
+  return openSocket(`/api/v1/sandboxes/${encodeURIComponent(name)}/terminal`, rows, cols, `bulkhead.token.${localStorage.getItem(tokenKey) ?? ''}`);
+}
+
+/** Opens a terminal WebSocket at path on this origin. */
+function openSocket(path: string, rows: number, cols: number, tokenProtocol: string): WebSocket {
   const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  const url = `${scheme}://${window.location.host}/api/v1/sandboxes/${encodeURIComponent(name)}/terminal?rows=${rows}&cols=${cols}`;
-  const ws = new WebSocket(url, ['bulkhead.v1', `bulkhead.token.${localStorage.getItem(tokenKey) ?? ''}`]);
+  const ws = new WebSocket(`${scheme}://${window.location.host}${path}?rows=${rows}&cols=${cols}`, ['bulkhead.v1', tokenProtocol]);
   ws.binaryType = 'arraybuffer';
   return ws;
 }
+
+/** Opens a terminal: rows and columns in, a WebSocket out. */
+export type TerminalOpener = (rows: number, cols: number) => WebSocket;
 
 export class ApiError extends Error {
   constructor(
@@ -54,11 +61,13 @@ export function isAuthError(err: unknown): boolean {
 }
 
 async function request(method: string, path: string, body?: unknown): Promise<Response> {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${localStorage.getItem(tokenKey) ?? ''}`,
-  };
+  return send(`/api${path}`, localStorage.getItem(tokenKey) ?? '', method, body);
+}
+
+async function send(url: string, token: string, method: string, body?: unknown): Promise<Response> {
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const resp = await fetch(`/api${path}`, {
+  const resp = await fetch(url, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -274,4 +283,86 @@ export const api = {
     apiJSON<CredentialResult>('PUT', `/v1/credentials/${enc(spec.name)}`, spec),
   deleteCredential: (name: string, force: boolean) =>
     apiJSON<CredentialResult>('DELETE', `/v1/credentials/${enc(name)}?force=${force}`),
+};
+
+export interface Share {
+  id: string;
+  sandbox: string;
+  label?: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface ShareCreated extends Share {
+  token: string;
+}
+
+export interface WebConfig {
+  /** Where this bulkhead-web's share listener is reached; empty when off. */
+  shareURLs: string[];
+}
+
+export const shares = {
+  config: () => apiJSON<WebConfig>('GET', '/web/config'),
+  list: () => apiJSON<Share[]>('GET', '/v1/shares'),
+  create: (sandbox: string, expires: string, label: string) =>
+    apiJSON<ShareCreated>('POST', '/v1/shares', { sandbox, expires, label: label || undefined }),
+  revoke: (id: string) => apiJSON<void>('DELETE', `/v1/shares/${enc(id)}`),
+};
+
+/** The link someone opens a share with: the token rides in the fragment. */
+export function shareLink(base: string, token: string): string {
+  return `${base.replace(/\/+$/, '')}/s/#share=${token}`;
+}
+
+// --- Share mode: the app served at /s/ by bulkhead-web's share listener.
+
+const shareTokenKey = 'bulkhead-share-token';
+
+/** True when this page was opened through a share link. */
+export function isShareMode(): boolean {
+  return window.location.pathname === '/s' || window.location.pathname.startsWith('/s/');
+}
+
+/** Takes a share token from #share=..., remembering it for reloads. */
+export function adoptShareFromURL(): boolean {
+  const token = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('share');
+  if (!token) return false;
+  sessionStorage.setItem(shareTokenKey, token);
+  history.replaceState(null, '', window.location.pathname + window.location.search);
+  return true;
+}
+
+export function hasShareToken(): boolean {
+  return sessionStorage.getItem(shareTokenKey) !== null;
+}
+
+/** True when the share is unknown, revoked or expired. */
+export function isShareDenied(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 403 || err.status === 401);
+}
+
+async function shareJSON<T>(path: string): Promise<T> {
+  return (await (await send(`/s/api${path}`, sessionStorage.getItem(shareTokenKey) ?? '', 'GET')).json()) as T;
+}
+
+async function shareText(path: string): Promise<string> {
+  return (await send(`/s/api${path}`, sessionStorage.getItem(shareTokenKey) ?? '', 'GET')).text();
+}
+
+export interface ShareStatus {
+  sandbox: string;
+  state: State;
+  image: string;
+  label?: string;
+  expiresAt: string;
+}
+
+/** What a share holder can reach: one sandbox, read-only, plus a terminal. */
+export const shareApi = {
+  status: () => shareJSON<ShareStatus>('/share'),
+  egress: (lines: number) => shareJSON<EgressEntry[]>(`/egress?lines=${lines}`),
+  consoleLog: (lines: number) => shareText(`/logs/console?lines=${lines}`),
+  terminal: ((rows, cols) =>
+    openSocket('/s/api/terminal', rows, cols, `bulkhead.share.${sessionStorage.getItem(shareTokenKey) ?? ''}`)) as TerminalOpener,
 };

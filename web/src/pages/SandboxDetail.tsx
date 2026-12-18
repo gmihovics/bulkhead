@@ -6,19 +6,17 @@ import {
   Badge,
   Button,
   Group,
-  SegmentedControl,
   Select,
   SimpleGrid,
   Stack,
   Switch,
-  Table,
   Tabs,
   Text,
   TextInput,
   Title,
   Tooltip,
 } from '@mantine/core';
-import { api, isAuthError, type Decision, type EgressEntry, type Sandbox } from '../api';
+import { api, isAuthError, openTerminal, type Sandbox } from '../api';
 import { errorMessage, notifyWarnings, useAction, usePoll } from '../hooks';
 import { dateTime } from '../format';
 import { href, navigate } from '../route';
@@ -27,6 +25,8 @@ import { Section } from '../components/Section';
 import { StateBadge } from '../components/StateBadge';
 import { SandboxActions } from './Sandboxes';
 import { SandboxTerminal } from '../components/Terminal';
+import { EgressLog } from '../components/EgressLog';
+import { CreateShare, ShareList } from '../components/Sharing';
 import { RemoveSandbox } from './RemoveSandbox';
 
 export function SandboxDetail({ name }: { name: string }) {
@@ -63,7 +63,15 @@ export function SandboxDetail({ name }: { name: string }) {
         <CredentialGrants sb={s} onChange={sb.refresh} />
       </SimpleGrid>
       <TerminalSection sandbox={s} />
-      <Egress name={s.name} onAllowed={sb.refresh} />
+      <SharingSection sandbox={s.name} />
+      <EgressLog
+        load={(n) => api.egress(s.name, n)}
+        deps={[s.name]}
+        onAllow={async (host) => {
+          await api.changePolicy(s.name, { allow: [host] });
+          sb.refresh();
+        }}
+      />
       <Section title="Logs">
         <Tabs defaultValue="supervisor" keepMounted={false}>
           <Tabs.List mb="sm">
@@ -87,6 +95,17 @@ export function SandboxDetail({ name }: { name: string }) {
   );
 }
 
+function SharingSection({ sandbox }: { sandbox: string }) {
+  const [creating, setCreating] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  return (
+    <Section title="Sharing" actions={<Button size="xs" variant="light" onClick={() => setCreating(true)}>Share</Button>}>
+      <ShareList sandbox={sandbox} refreshKey={refresh} />
+      <CreateShare sandbox={sandbox} opened={creating} onClose={() => setCreating(false)} onCreated={() => setRefresh((n) => n + 1)} />
+    </Section>
+  );
+}
+
 function TerminalSection({ sandbox }: { sandbox: Sandbox }) {
   const [open, setOpen] = useState(false);
   const running = sandbox.state === 'running';
@@ -102,7 +121,7 @@ function TerminalSection({ sandbox }: { sandbox: Sandbox }) {
       }
     >
       {open ? (
-        <SandboxTerminal name={sandbox.name} onClose={() => setOpen(false)} />
+        <SandboxTerminal id={sandbox.name} open={(r, c) => openTerminal(sandbox.name, r, c)} onClose={() => setOpen(false)} />
       ) : (
         <Text size="sm" c="dimmed">
           {running ? 'A login shell in this sandbox, in your browser.' : 'Start the sandbox to open a shell.'}
@@ -262,90 +281,6 @@ function CredentialGrants({ sb, onChange }: { sb: Sandbox; onChange: () => void 
           </Button>
         </Group>
       </Stack>
-    </Section>
-  );
-}
-
-const decisionColor: Record<Decision, string> = {
-  allowed: 'green',
-  denied: 'red',
-  revoked: 'orange',
-  failed: 'yellow',
-  policy: 'blue',
-};
-
-function Egress({ name, onAllowed }: { name: string; onAllowed: () => void }) {
-  const [filter, setFilter] = useState('all');
-  const log = usePoll(() => api.egress(name, 2000), 3000, [name]);
-  const [busy, run] = useAction();
-  const entries: EgressEntry[] = (log.data ?? [])
-    .filter((e) => filter === 'all' || e.decision === 'denied' || e.decision === 'revoked')
-    .slice(-200)
-    .reverse();
-  const allow = async (host: string) => {
-    await run(() => api.changePolicy(name, { allow: [host] }), `${host} allowed`);
-    onAllowed();
-    log.refresh();
-  };
-  return (
-    <Section
-      title="Egress"
-      actions={
-        <SegmentedControl
-          size="xs"
-          value={filter}
-          onChange={setFilter}
-          data={[
-            { label: 'All', value: 'all' },
-            { label: 'Denied', value: 'denied' },
-          ]}
-        />
-      }
-    >
-      {log.error !== undefined && <Alert color="red">{errorMessage(log.error)}</Alert>}
-      {log.data && entries.length === 0 && <Text size="sm">Nothing yet.</Text>}
-      {entries.length > 0 && (
-        <Table.ScrollContainer minWidth={600} maxHeight={420}>
-          <Table striped>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Time</Table.Th>
-                <Table.Th>Decision</Table.Th>
-                <Table.Th>Host</Table.Th>
-                <Table.Th>Detail</Table.Th>
-                <Table.Th />
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {entries.map((e, i) => (
-                <Table.Tr key={`${e.time}-${i}`}>
-                  <Table.Td>
-                    <Text size="xs">{new Date(e.time).toLocaleTimeString()}</Text>
-                  </Table.Td>
-                  <Table.Td>
-                    <Badge size="sm" variant="light" color={decisionColor[e.decision]}>
-                      {e.decision}
-                    </Badge>
-                  </Table.Td>
-                  <Table.Td>{e.host}</Table.Td>
-                  <Table.Td>
-                    <Text size="xs" c="dimmed">
-                      {e.detail}
-                    </Text>
-                  </Table.Td>
-                  <Table.Td>
-                    {e.decision === 'denied' && e.host && (
-                      <Button size="compact-xs" variant="light" loading={busy} onClick={() => allow(e.host)}>
-                        Allow
-                      </Button>
-                    )}
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-        </Table.ScrollContainer>
-      )}
     </Section>
   );
 }

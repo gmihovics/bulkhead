@@ -7,6 +7,7 @@ export type Route =
   | { page: 'sandbox'; name: string }
   | { page: 'secrets' }
   | { page: 'credentials' }
+  | { page: 'shares' }
   | { page: 'logs' };
 
 export function parseRoute(hash: string): Route {
@@ -16,6 +17,7 @@ export function parseRoute(hash: string): Route {
       return parts[1] ? { page: 'sandbox', name: decodeURIComponent(parts[1]) } : { page: 'sandboxes' };
     case 'secrets':
     case 'credentials':
+    case 'shares':
     case 'logs':
       return { page: parts[0] };
     default:

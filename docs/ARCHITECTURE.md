@@ -131,6 +131,11 @@ names (it sits behind a tunnel or overlay network); a browser's `Origin`
 must name that host, and a request without `Origin` is accepted, since
 only non-browser clients such as `bulkhead connect` omit it. Tokens come as
 a bearer header or, for WebSockets, the subprotocol `bulkhead.share.…`.
+The page at `/s/` is the same app, which runs in share mode there: it reads
+the token from `#share=` into session storage and only ever calls `/s/api`.
+The local UI creates and revokes shares through relayed `/v1/shares`
+routes (never `/v1/shares/check`), and learns where the share listener is
+reached from `GET /api/web/config`.
 
 ## Isolation model
 

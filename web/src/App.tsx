@@ -6,6 +6,7 @@ import { href, useRoute, type Route } from './route';
 import { Overview } from './pages/Overview';
 import { Sandboxes } from './pages/Sandboxes';
 import { SandboxDetail } from './pages/SandboxDetail';
+import { SharedSandbox } from './pages/SharedSandbox';
 import { Secrets } from './pages/Secrets';
 import { Credentials } from './pages/Credentials';
 import { DaemonLog } from './pages/DaemonLog';
@@ -50,7 +51,7 @@ export function App() {
     body = <Page key={session} route={route} />;
   }
 
-  const active = route.page === 'sandbox' ? 'sandboxes' : route.page;
+  const active = route.page === 'sandbox' || route.page === 'shared' ? 'sandboxes' : route.page;
   return (
     <AppShell navbar={{ width: 210, breakpoint: 'sm' }} header={{ height: 52 }} padding="lg">
       <AppShell.Header>
@@ -90,6 +91,8 @@ function Page({ route }: { route: Route }) {
       return <Sandboxes />;
     case 'sandbox':
       return <SandboxDetail name={route.name} />;
+    case 'shared':
+      return <SharedSandbox id={route.id} />;
     case 'secrets':
       return <Secrets />;
     case 'credentials':

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -179,5 +180,136 @@ func TestShares(t *testing.T) {
 	}
 	if r := cli(t, "", "connect", "--status", link); r.code == 0 || !strings.Contains(r.stderr, "not valid") {
 		t.Errorf("connect after revoke: %s", r)
+	}
+}
+
+// startWebWithShares runs bulkhead-web with a share listener and returns
+// the local UI's address and token, and the share listener's address.
+func startWebWithShares(t *testing.T) (local, token, shareAddr string) {
+	t.Helper()
+	cmd := exec.Command(filepath.Join(filepath.Dir(cliBin), "bulkhead-web"), "--addr", "127.0.0.1:0", "--share-addr", "127.0.0.1:0")
+	cmd.Env = append(os.Environ(), "BULKHEAD_HOME="+home)
+	stdout, _ := cmd.StdoutPipe()
+	stderr, _ := cmd.StderrPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(strings.TrimSpace(line))
+	sc := bufio.NewScanner(stderr)
+	for sc.Scan() {
+		if m := regexp.MustCompile(`serving shares on (\S+) `).FindStringSubmatch(sc.Text()); m != nil {
+			shareAddr = m[1]
+			break
+		}
+	}
+	go io.Copy(io.Discard, stderr)
+	return "http://" + u.Host, strings.TrimPrefix(u.Fragment, "token="), shareAddr
+}
+
+// A share imported into another instance (here the same one, playing both
+// sides): listed without its token, opened and used through bulkhead-web,
+// and shown as revoked once its owner revokes it.
+func TestImportedShares(t *testing.T) {
+	name := sandbox(t, "")
+	mustCLI(t, "start", name)
+	local, token, shareAddr := startWebWithShares(t)
+	r := cli(t, "", "share", "create", name, "--label", "import-e2e", "--url", "http://"+shareAddr)
+	link := strings.TrimSpace(r.stdout)
+	shareID := shareIDRE.FindStringSubmatch(r.stderr)[1]
+	t.Cleanup(func() { cli(t, "", "share", "revoke", shareID) })
+
+	call := func(method, path, body string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(method, local+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	if code, body := call("POST", "/api/remote/import", `{"link":"http://`+shareAddr+`/s/#share=wrong"}`); code != 400 {
+		t.Errorf("importing a bad link: %d %s", code, body)
+	}
+	code, body := call("POST", "/api/remote/import", `{"link":"`+link+`"}`)
+	var imp struct {
+		ID, Sandbox, Token string
+	}
+	if code != 200 || json.Unmarshal([]byte(body), &imp) != nil || imp.Sandbox != name || imp.Token != "" {
+		t.Fatalf("import: %d %s", code, body)
+	}
+	t.Cleanup(func() { cli(t, "", "share", "forget", imp.ID) })
+	tok := strings.TrimPrefix(link, "http://"+shareAddr+"/s/#share=")
+	if code, body := call("GET", "/api/v1/imports", ""); code != 200 || !strings.Contains(body, imp.ID) || strings.Contains(body, tok) {
+		t.Errorf("imports list (must not hold the token): %d %s", code, body)
+	}
+	if code, _ := call("GET", "/api/v1/imports/"+imp.ID, ""); code != 404 {
+		t.Errorf("the route with the token must not be relayed to the browser: %d", code)
+	}
+	if code, body := call("GET", "/api/remote/"+imp.ID+"/share", ""); code != 200 || !strings.Contains(body, `"label":"import-e2e"`) {
+		t.Errorf("remote status: %d %s", code, body)
+	}
+	if code, _ := call("GET", "/api/remote/"+imp.ID+"/egress?lines=5", ""); code != 200 {
+		t.Errorf("remote egress: %d", code)
+	}
+
+	// A terminal through the import: local UI -> bulkhead-web -> share listener.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(local, "http")+"/api/remote/"+imp.ID+"/terminal?rows=24&cols=80", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": {local}}, Subprotocols: []string{"bulkhead.v1", "bulkhead.token." + token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.Write(ctx, websocket.MessageBinary, []byte("echo via=$((40+2)); exit 4\n"))
+	var out strings.Builder
+	for !strings.Contains(out.String(), `"code":4`) {
+		_, b, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatalf("remote terminal: %v\n%s", err, out.String())
+		}
+		out.Write(b)
+	}
+	if !strings.Contains(out.String(), "via=42") {
+		t.Errorf("remote terminal output:\n%s", out.String())
+	}
+
+	// The CLI sees and uses the same import.
+	if out := mustCLI(t, "share", "imports"); !strings.Contains(out, imp.ID) || !strings.Contains(out, "shared") {
+		t.Errorf("share imports:\n%s", out)
+	}
+	if out := mustCLI(t, "connect", "--status", imp.ID); !strings.Contains(out, name+" (running)") {
+		t.Errorf("connect --status ID:\n%s", out)
+	}
+	if out := mustCLI(t, "ls"); !strings.Contains(out, "shared with you") || !strings.Contains(out, imp.ID) {
+		t.Errorf("ls should list imports:\n%s", out)
+	}
+
+	// The owner revokes: the import is found revoked on the next use and
+	// stays listed, disabled.
+	mustCLI(t, "share", "revoke", shareID)
+	if code, _ := call("GET", "/api/remote/"+imp.ID+"/share", ""); code != 403 {
+		t.Errorf("remote status after revoke: %d", code)
+	}
+	if code, body := call("GET", "/api/v1/imports", ""); !strings.Contains(body, `"revoked":true`) {
+		t.Errorf("import should be marked revoked: %d %s", code, body)
+	}
+	if out := mustCLI(t, "share", "imports"); !strings.Contains(out, "revoked") {
+		t.Errorf("share imports after revoke:\n%s", out)
+	}
+	// Importing from the CLI also checks the link.
+	if r := cli(t, "", "share", "import", link); r.code == 0 || !strings.Contains(r.stderr, "not valid") {
+		t.Errorf("CLI import of a revoked link: %s", r)
 	}
 }

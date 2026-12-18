@@ -8,14 +8,28 @@ import { Section } from '../components/Section';
 import { StateBadge } from '../components/StateBadge';
 import { CreateSandbox } from './CreateSandbox';
 import { RemoveSandbox } from './RemoveSandbox';
+import { ImportShare, SharedWithYou } from '../components/Imports';
 
 export function Sandboxes() {
   const list = usePoll(api.sandboxes, 3000);
   const [creating, setCreating] = useState(false);
   const [removing, setRemoving] = useState<Sandbox>();
+  const [importing, setImporting] = useState(false);
+  const [imported, setImported] = useState(0);
 
   return (
-    <Section title="Sandboxes" actions={<Button onClick={() => setCreating(true)}>New sandbox</Button>}>
+    <>
+    <Section
+      title="Sandboxes"
+      actions={
+        <Group gap="xs">
+          <Button variant="default" onClick={() => setImporting(true)}>
+            Import share
+          </Button>
+          <Button onClick={() => setCreating(true)}>New sandbox</Button>
+        </Group>
+      }
+    >
       {list.error !== undefined && <Alert color="red">{errorMessage(list.error)}</Alert>}
       {list.data && list.data.length === 0 && <Text>No sandboxes yet.</Text>}
       {list.data && list.data.length > 0 && (
@@ -60,7 +74,10 @@ export function Sandboxes() {
       )}
       <CreateSandbox opened={creating} onClose={() => setCreating(false)} onCreated={list.refresh} />
       <RemoveSandbox sandbox={removing} onClose={() => setRemoving(undefined)} onRemoved={list.refresh} />
+      <ImportShare opened={importing} onClose={() => setImporting(false)} onImported={() => setImported((n) => n + 1)} />
     </Section>
+    <SharedWithYou refreshKey={imported} />
+    </>
   );
 }
 

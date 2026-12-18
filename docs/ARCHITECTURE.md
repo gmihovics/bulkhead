@@ -137,6 +137,18 @@ The local UI creates and revokes shares through relayed `/v1/shares`
 routes (never `/v1/shares/check`), and learns where the share listener is
 reached from `GET /api/web/config`.
 
+**Imported shares.** A received link can be saved: the daemon keeps it in
+`imports.json` (0600; tokens in the clear, as they must be presented to the
+owner's listener). Imports are added only after bulkhead-web or the CLI
+checked the link with the owner's listener, which supplies the sandbox
+name, label and expiry; expired entries are dropped. The browser lists them
+through the relayed `GET /v1/imports` (no tokens) and reaches them through
+bulkhead-web (`/api/remote/{id}/…`, including a WebSocket-to-WebSocket
+terminal bridge), which fetches the token from the daemon
+(`GET /v1/imports/{id}`, never relayed) and talks to the owner's listener.
+A 403 from the owner marks the import revoked; it stays, disabled, until
+it expires or is removed.
+
 ## Isolation model
 
 - **Kernel boundary.** Each sandbox is a VM with its own kernel. A guest root

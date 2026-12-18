@@ -467,7 +467,23 @@ bulkhead share revoke ID
 sandbox's status, egress and console logs, and a terminal), or from a
 terminal on any machine with `bulkhead connect LINK` (`--status` for a
 summary); that needs no daemon of its own. The web UI creates, lists and
-revokes shares too: the Sharing section of a sandbox, and the Shares page. The share listener is meant to be reached
+revokes shares too: the Sharing section of a sandbox, and the Shares page.
+
+Received a link? Import it to keep it with your own sandboxes until it
+expires: **Import share** on the web UI's Sandboxes page, or
+
+```sh
+bulkhead share import 'https://their-host/s/#share=…'
+bulkhead share imports            # also listed under bulkhead ls
+bulkhead connect ID               # a terminal in it
+bulkhead share forget ID
+```
+
+Imported sandboxes show as shared, with when access ends. If the owner
+revokes one, you find out the next time you open it; it then shows as
+revoked until it expires or you remove it. The links are kept in
+`~/.bulkhead/imports.json` (owner-only); your browser never holds them,
+since bulkhead-web talks to the owner's machine for it. The share listener is meant to be reached
 through a tunnel or overlay network (Tailscale, Headscale, Cloudflare
 Tunnel, NetBird) that forwards to it; `--share-host` names the host it is
 reached by.
@@ -482,6 +498,7 @@ Linux; override with `BULKHEAD_HOME`):
 | `config.json` | Credentials, default allowlist, trusted CAs |
 | `secrets.db` | Encrypted secret store |
 | `shares.json` | Shares: sandbox, expiry, and a hash of each token |
+| `imports.json` | Sandboxes shared with you: their links (tokens), expiry, revoked or not |
 | `daemon.log` | Log of the daemon started by `daemon start` (rotated to `daemon.log.1` at 10 MiB) |
 | `daemon.pid` | Lock held by the running daemon, with its pid |
 | `kernel/vmlinux` | Guest kernel |

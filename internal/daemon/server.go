@@ -170,6 +170,31 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/shares/{id}", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, d.RevokeShare(r.PathValue("id")))
 	})
+	mux.HandleFunc("GET /v1/imports", func(w http.ResponseWriter, r *http.Request) {
+		list, err := d.Imports()
+		reply(w, list, err)
+	})
+	mux.HandleFunc("POST /v1/imports", func(w http.ResponseWriter, r *http.Request) {
+		var s api.ImportedShare
+		if decode(w, r, &s) {
+			res, err := d.AddImport(s)
+			reply(w, res, err)
+		}
+	})
+	// With the token: for bulkhead-web and the CLI only, never relayed.
+	mux.HandleFunc("GET /v1/imports/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s, err := d.Import(r.PathValue("id"))
+		reply(w, s, err)
+	})
+	mux.HandleFunc("PATCH /v1/imports/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var u api.ImportedShareUpdate
+		if decode(w, r, &u) {
+			reply(w, nil, d.UpdateImport(r.PathValue("id"), u))
+		}
+	})
+	mux.HandleFunc("DELETE /v1/imports/{id}", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, nil, d.RemoveImport(r.PathValue("id")))
+	})
 	// For bulkhead-web's share listener: which share a token opens.
 	mux.HandleFunc("POST /v1/shares/check", func(w http.ResponseWriter, r *http.Request) {
 		var c api.ShareCheck

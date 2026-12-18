@@ -384,6 +384,20 @@ func lsCmd() *cobra.Command {
 					"  credential changes until restarted: bulkhead stop NAME && bulkhead start NAME (%s)\n",
 					strings.Join(outdated, ", "))
 			}
+			if imports, err := c.Imports(cmd.Context()); err == nil && len(imports) > 0 {
+				fmt.Println("\nshared with you (bulkhead connect ID):")
+				tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+				fmt.Fprintln(tw, "ID\tSANDBOX\tFROM\tEXPIRES\tSTATE")
+				for _, s := range imports {
+					state := "shared"
+					if s.Revoked {
+						state = "revoked"
+					}
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.ID, s.Sandbox, strings.SplitN(s.Base, "://", 2)[1],
+						s.ExpiresAt.Local().Format(time.DateTime), state)
+				}
+				return tw.Flush()
+			}
 			return nil
 		},
 	}

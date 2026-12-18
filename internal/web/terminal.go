@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -15,15 +16,20 @@ import (
 )
 
 const (
-	// terminalProtocol is the WebSocket subprotocol the UI speaks.
+	// terminalProtocol is the WebSocket subprotocol of terminals.
 	terminalProtocol = "bulkhead.v1"
+	// terminalProtocolV2 adds "notice" messages (access ending soon). Only
+	// clients that offer it get them: v1 clients end the session on any
+	// message they do not know.
+	terminalProtocolV2 = "bulkhead.v2"
 	// tokenProtocolPrefix carries the token: browsers cannot set an
 	// Authorization header on a WebSocket.
 	tokenProtocolPrefix = "bulkhead.token."
 )
 
 // terminalMessage is a JSON text message. From the browser: resize. To the
-// browser: exit (the shell ended) or error.
+// browser: exit (the shell ended), error, or (v2) notice, which leaves the
+// session open.
 type terminalMessage struct {
 	Type    string `json:"type"`
 	Rows    uint16 `json:"rows,omitempty"`
@@ -49,7 +55,26 @@ func termSize(r *http.Request, key string, def, max int) uint16 {
 func terminal(daemonSocket string) http.HandlerFunc {
 	c := client.New(daemonSocket)
 	return func(w http.ResponseWriter, r *http.Request) {
-		bridgeTerminal(w, r, c, r.PathValue("name"), nil)
+		bridgeTerminal(w, r, c, r.PathValue("name"), nil, time.Time{})
+	}
+}
+
+// noticesBefore are how long before access ends a share terminal is told.
+var noticesBefore = []time.Duration{10 * time.Minute, time.Minute}
+
+// terminalProtocols are what terminals accept, newest first.
+var terminalProtocols = []string{terminalProtocolV2, terminalProtocol}
+
+// untilText says how long until access ends, to the nearest minute (the
+// notices fire a moment before each mark).
+func untilText(d time.Duration) string {
+	switch m := int(math.Round(d.Minutes())); {
+	case m > 1:
+		return strconv.Itoa(m) + " minutes"
+	case m == 1:
+		return "1 minute"
+	default:
+		return strconv.Itoa(int(d.Seconds())) + " seconds"
 	}
 }
 
@@ -59,7 +84,9 @@ type stillAllowed func(context.Context) error
 
 const recheckEvery = 5 * time.Second
 
-func bridgeTerminal(w http.ResponseWriter, r *http.Request, c *client.Client, name string, allowed stillAllowed) {
+// bridgeTerminal opens a shell and bridges it to a WebSocket. With a
+// non-zero expires, v2 clients get notices as access is about to end.
+func bridgeTerminal(w http.ResponseWriter, r *http.Request, c *client.Client, name string, allowed stillAllowed, expires time.Time) {
 	spec := proto.ExecSpec{TTY: true, Rows: termSize(r, "rows", 24, 500), Cols: termSize(r, "cols", 80, 1000)}
 	// Open the shell first, so failures are plain HTTP errors.
 	stream, err := c.Exec(r.Context(), name, spec, false)
@@ -72,7 +99,7 @@ func bridgeTerminal(w http.ResponseWriter, r *http.Request, c *client.Client, na
 		return
 	}
 	defer stream.Close()
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{terminalProtocol}})
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: terminalProtocols})
 	if err != nil {
 		return // Accept wrote the response
 	}
@@ -128,6 +155,18 @@ func bridgeTerminal(w http.ResponseWriter, r *http.Request, c *client.Client, na
 	send := func(m terminalMessage) {
 		b, _ := json.Marshal(m)
 		ws.Write(ctx, websocket.MessageText, b)
+	}
+	if !expires.IsZero() && ws.Subprotocol() == terminalProtocolV2 {
+		for _, before := range noticesBefore {
+			at := time.Until(expires.Add(-before))
+			if at <= 0 {
+				continue
+			}
+			t := time.AfterFunc(at, func() {
+				send(terminalMessage{Type: "notice", Message: "access to this sandbox ends in " + untilText(time.Until(expires)) + ", at " + expires.Local().Format("15:04")})
+			})
+			defer t.Stop()
+		}
 	}
 	for {
 		typ, data, err := proto.ReadFrame(stream)

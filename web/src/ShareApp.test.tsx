@@ -60,4 +60,17 @@ describe('share mode', () => {
       expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-abc');
     }
   });
+
+  it('highlights the end of access in its last 10 minutes', async () => {
+    sessionStorage.setItem('bulkhead-share-token', 'tok');
+    const soon = new Date(Date.now() + 5 * 60_000).toISOString();
+    serve((url) =>
+      url === '/s/api/share'
+        ? new Response(JSON.stringify({ sandbox: 'box', state: 'running', image: 'img', expiresAt: soon }))
+        : new Response(url.startsWith('/s/api/egress') ? '[]' : ''),
+    );
+    renderShare();
+    const value = await screen.findByText(/\(in 4m|\(in 5m/);
+    expect(value.getAttribute('style') ?? '').toContain('orange');
+  });
 });

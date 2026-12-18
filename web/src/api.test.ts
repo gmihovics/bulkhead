@@ -77,7 +77,7 @@ describe('terminal', () => {
     const ws = openTerminal('my box', 30, 100) as unknown as FakeWS;
     expect(made[0]?.url).toBe(`ws://${window.location.host}/api/v1/sandboxes/my%20box/terminal?rows=30&cols=100`);
     expect(made[0]?.url).not.toContain('tok123');
-    expect(made[0]?.protocols).toEqual(['bulkhead.v1', 'bulkhead.token.tok123']);
+    expect(made[0]?.protocols).toEqual(['bulkhead.v2', 'bulkhead.v1', 'bulkhead.token.tok123']);
     expect(ws.binaryType).toBe('arraybuffer');
   });
 });

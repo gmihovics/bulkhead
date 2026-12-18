@@ -151,11 +151,23 @@ func newShareHandler(daemonSocket string, hosts []string, assets fs.FS) http.Han
 					return errors.New("this share was revoked or has expired")
 				}
 				return nil
-			})
+			}, share.ExpiresAt)
 		default:
 			jsonError(w, http.StatusNotFound, "not available through a share")
 		}
 	})
+}
+
+// offered reports whether the client offered the WebSocket subprotocol p.
+func offered(r *http.Request, p string) bool {
+	for _, field := range r.Header.Values("Sec-WebSocket-Protocol") {
+		for _, q := range strings.Split(field, ",") {
+			if strings.TrimSpace(q) == p {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // subprotocolValue returns the value after prefix among the WebSocket

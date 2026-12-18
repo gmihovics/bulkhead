@@ -131,6 +131,11 @@ names (it sits behind a tunnel or overlay network); a browser's `Origin`
 must name that host, and a request without `Origin` is accepted, since
 only non-browser clients such as `bulkhead connect` omit it. Tokens come as
 a bearer header or, for WebSockets, the subprotocol `bulkhead.share.…`.
+Terminal WebSockets negotiate `bulkhead.v2` or `bulkhead.v1`: v2 clients
+also get `notice` messages (a share terminal is told 10 minutes and 1
+minute before access ends), which v1 clients would take for the end of the
+session, so they are not sent them. The import bridge offers the owner what
+the browser offered.
 The page at `/s/` is the same app, which runs in share mode there: it reads
 the token from `#share=` into session storage and only ever calls `/s/api`.
 The local UI creates and revokes shares through relayed `/v1/shares`

@@ -137,7 +137,12 @@ func remoteTerminal(c *client.Client) http.HandlerFunc {
 		u := fmt.Sprintf("ws%s/s/api/terminal?rows=%d&cols=%d", strings.TrimPrefix(imp.Base, "http"),
 			termSize(r, "rows", 24, 500), termSize(r, "cols", 80, 1000))
 		dctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		remote, resp, err := websocket.Dial(dctx, u, &websocket.DialOptions{Subprotocols: []string{terminalProtocol, shareTokenPrefix + imp.Token}})
+		// Offer the owner what the browser offered, so notices pass through.
+		offer := []string{terminalProtocol, shareTokenPrefix + imp.Token}
+		if offered(r, terminalProtocolV2) {
+			offer = append([]string{terminalProtocolV2}, offer...)
+		}
+		remote, resp, err := websocket.Dial(dctx, u, &websocket.DialOptions{Subprotocols: offer})
 		cancel()
 		if err != nil {
 			if resp != nil && resp.StatusCode == http.StatusForbidden {
@@ -150,7 +155,8 @@ func remoteTerminal(c *client.Client) http.HandlerFunc {
 		}
 		defer remote.CloseNow()
 		remote.SetReadLimit(1 << 20)
-		local, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{terminalProtocol}})
+		// The browser gets the version the owner chose.
+		local, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{remote.Subprotocol()}})
 		if err != nil {
 			return
 		}

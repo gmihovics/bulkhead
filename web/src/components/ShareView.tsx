@@ -51,7 +51,11 @@ export function ShareView({
       </Group>
       <SimpleGrid cols={{ base: 1, sm: 3 }}>
         <Info label="Image" value={s.image} />
-        <Info label="Access ends" value={`${dateTime(s.expiresAt)} (in ${duration(new Date(s.expiresAt).getTime() - Date.now())})`} />
+        <Info
+          label="Access ends"
+          value={`${dateTime(s.expiresAt)} (in ${duration(new Date(s.expiresAt).getTime() - Date.now())})`}
+          warn={new Date(s.expiresAt).getTime() - Date.now() < 10 * 60_000}
+        />
         {s.label && <Info label="Shared as" value={s.label} />}
       </SimpleGrid>
       <Section
@@ -86,13 +90,15 @@ export function ShareView({
   );
 }
 
-function Info({ label, value }: { label: string; value: string }) {
+function Info({ label, value, warn }: { label: string; value: string; warn?: boolean }) {
   return (
     <div>
       <Text size="xs" c="dimmed">
         {label}
       </Text>
-      <Text size="sm">{value}</Text>
+      <Text size="sm" c={warn ? 'orange' : undefined} fw={warn ? 600 : undefined}>
+        {value}
+      </Text>
     </div>
   );
 }

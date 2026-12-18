@@ -37,6 +37,11 @@ export function SandboxTerminal({ id, open, onClose }: { id: string; open: Termi
     ws.onmessage = (ev) => {
       if (typeof ev.data === 'string') {
         const m = JSON.parse(ev.data) as { type: string; code?: number; message?: string };
+        if (m.type === 'notice') {
+          // Access ending soon: say so in the terminal and carry on.
+          term.write(`\r\n\x1b[33m[bulkhead] ${m.message ?? ''}\x1b[0m\r\n`);
+          return;
+        }
         ended = true;
         if (m.type === 'exit') setStatus({ kind: 'exited', code: m.code ?? 0 });
         else setStatus({ kind: 'failed', message: m.message ?? 'the session ended' });

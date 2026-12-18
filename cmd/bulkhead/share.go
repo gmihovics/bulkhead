@@ -349,7 +349,8 @@ func connectTerminal(ctx context.Context, base *url.URL, token string) (int, err
 	}
 	wsURL := fmt.Sprintf("%s://%s/s/api/terminal?rows=%d&cols=%d", scheme, base.Host, rows, cols)
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	ws, resp, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{Subprotocols: []string{"bulkhead.v1", "bulkhead.share." + token}})
+	// v2: the listener also sends notices (access ending soon).
+	ws, resp, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{Subprotocols: []string{"bulkhead.v2", "bulkhead.v1", "bulkhead.share." + token}})
 	cancel()
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusForbidden {
@@ -410,6 +411,10 @@ func connectTerminal(ctx context.Context, base *url.URL, token string) (int, err
 			Message string `json:"message"`
 		}
 		if json.Unmarshal(data, &m) != nil {
+			continue
+		}
+		if m.Type == "notice" {
+			fmt.Fprintf(os.Stderr, "\r\n\x1b[33m[bulkhead] %s\x1b[0m\r\n", m.Message)
 			continue
 		}
 		term.Restore(inFd, old)

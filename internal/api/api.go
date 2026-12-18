@@ -3,6 +3,9 @@
 package api
 
 import (
+	"errors"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gmihovics/bulkhead/internal/proxy"
@@ -90,6 +93,43 @@ type ShareCreated struct {
 // ShareCheck asks the daemon which share a token opens.
 type ShareCheck struct {
 	Token string `json:"token"`
+}
+
+// ImportedShare is a sandbox someone else shared with you, saved from its
+// link. Token is only returned by GET /v1/imports/{id} (for bulkhead-web
+// and the CLI to connect with), never in the list.
+type ImportedShare struct {
+	ID string `json:"id"`
+	// Base is where the owner's share listener is reached, e.g.
+	// https://mac.tailnet.ts.net.
+	Base       string    `json:"base"`
+	Token      string    `json:"token,omitempty"`
+	Sandbox    string    `json:"sandbox"` // its name on the owner's machine
+	Label      string    `json:"label,omitempty"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	ImportedAt time.Time `json:"importedAt"`
+	// Revoked is set when the owner's listener refused the token; the entry
+	// stays, disabled, until it expires or is removed.
+	Revoked bool `json:"revoked"`
+}
+
+// ImportedShareUpdate marks an imported share as revoked.
+type ImportedShareUpdate struct {
+	Revoked bool `json:"revoked"`
+}
+
+// ParseShareLink splits a share link (https://host/s/#share=TOKEN) into the
+// share listener's base URL and the token.
+func ParseShareLink(link string) (base, token string, err error) {
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", "", errors.New("not a share link (expected https://host/s/#share=...)")
+	}
+	frag, _ := url.ParseQuery(u.Fragment)
+	if token = frag.Get("share"); token == "" {
+		return "", "", errors.New("the link has no #share=... part; copy the whole link")
+	}
+	return u.Scheme + "://" + u.Host, token, nil
 }
 
 // SecretsResult reports a secret store change (unlock, set, delete). The

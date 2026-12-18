@@ -32,6 +32,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	"github.com/gmihovics/bulkhead/internal/client"
 )
 
 //go:embed all:dist
@@ -47,6 +49,8 @@ var Routes = []string{
 	"GET /v1/shares",
 	"POST /v1/shares",
 	"DELETE /v1/shares/{id}",
+	"GET /v1/imports",
+	"DELETE /v1/imports/{id}",
 	"GET /v1/images",
 	"GET /v1/sandboxes",
 	"POST /v1/sandboxes",
@@ -125,6 +129,12 @@ func newHandler(daemonSocket, token string, port int, assets fs.FS, shareURLs ..
 		api.Handle(method+" /api"+pattern, relay)
 	}
 	api.Handle("GET /api/v1/sandboxes/{name}/terminal", terminal(daemonSocket))
+	daemonClient := client.New(daemonSocket)
+	api.Handle("POST /api/remote/import", remoteImport(daemonClient))
+	api.Handle("GET /api/remote/{id}/share", remoteProxy(daemonClient, "share"))
+	api.Handle("GET /api/remote/{id}/egress", remoteProxy(daemonClient, "egress"))
+	api.Handle("GET /api/remote/{id}/logs/console", remoteProxy(daemonClient, "logs/console"))
+	api.Handle("GET /api/remote/{id}/terminal", remoteTerminal(daemonClient))
 	api.HandleFunc("GET /api/web/config", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(WebConfig{ShareURLs: append([]string{}, shareURLs...)})

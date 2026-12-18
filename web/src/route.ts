@@ -5,6 +5,7 @@ export type Route =
   | { page: 'overview' }
   | { page: 'sandboxes' }
   | { page: 'sandbox'; name: string }
+  | { page: 'shared'; id: string }
   | { page: 'secrets' }
   | { page: 'credentials' }
   | { page: 'shares' }
@@ -15,6 +16,8 @@ export function parseRoute(hash: string): Route {
   switch (parts[0]) {
     case 'sandboxes':
       return parts[1] ? { page: 'sandbox', name: decodeURIComponent(parts[1]) } : { page: 'sandboxes' };
+    case 'shared':
+      return parts[1] ? { page: 'shared', id: decodeURIComponent(parts[1]) } : { page: 'sandboxes' };
     case 'secrets':
     case 'credentials':
     case 'shares':
@@ -31,6 +34,8 @@ export function href(r: Route): string {
       return '#/';
     case 'sandbox':
       return `#/sandboxes/${encodeURIComponent(r.name)}`;
+    case 'shared':
+      return `#/shared/${encodeURIComponent(r.id)}`;
     default:
       return `#/${r.page}`;
   }

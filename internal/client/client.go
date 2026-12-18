@@ -117,6 +117,30 @@ func (c *Client) CheckShare(ctx context.Context, token string) (api.Share, error
 	return out, c.do(ctx, http.MethodPost, "/v1/shares/check", api.ShareCheck{Token: token}, &out)
 }
 
+func (c *Client) AddImport(ctx context.Context, s api.ImportedShare) (api.ImportedShare, error) {
+	var out api.ImportedShare
+	return out, c.do(ctx, http.MethodPost, "/v1/imports", s, &out)
+}
+
+func (c *Client) Imports(ctx context.Context) ([]api.ImportedShare, error) {
+	var out []api.ImportedShare
+	return out, c.do(ctx, http.MethodGet, "/v1/imports", nil, &out)
+}
+
+// Import returns an imported share with its token.
+func (c *Client) Import(ctx context.Context, id string) (api.ImportedShare, error) {
+	var out api.ImportedShare
+	return out, c.do(ctx, http.MethodGet, "/v1/imports/"+url.PathEscape(id), nil, &out)
+}
+
+func (c *Client) MarkImportRevoked(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodPatch, "/v1/imports/"+url.PathEscape(id), api.ImportedShareUpdate{Revoked: true}, nil)
+}
+
+func (c *Client) RemoveImport(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/imports/"+url.PathEscape(id), nil, nil)
+}
+
 // StopDaemon asks the daemon to exit; running sandboxes keep running.
 func (c *Client) StopDaemon(ctx context.Context) error {
 	return c.do(ctx, http.MethodPost, "/v1/daemon/stop", nil, nil)

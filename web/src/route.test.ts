@@ -7,6 +7,7 @@ describe('routes', () => {
       { page: 'overview' },
       { page: 'sandboxes' },
       { page: 'sandbox', name: 'my.box_1' },
+      { page: 'shared', id: 'ab_C-1' },
       { page: 'secrets' },
       { page: 'credentials' },
       { page: 'shares' },

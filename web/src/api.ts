@@ -366,3 +366,43 @@ export const shareApi = {
   terminal: ((rows, cols) =>
     openSocket('/s/api/terminal', rows, cols, `bulkhead.share.${sessionStorage.getItem(shareTokenKey) ?? ''}`)) as TerminalOpener,
 };
+
+// --- Shared with me: sandboxes others shared, imported from their links.
+// bulkhead-web talks to the owner's share listener; the page never holds
+// the token.
+
+export interface ImportedShare {
+  id: string;
+  base: string;
+  sandbox: string;
+  label?: string;
+  expiresAt: string;
+  importedAt: string;
+  revoked: boolean;
+}
+
+/** What a share view needs; the share page and imported shares provide it. */
+export interface ShareSource {
+  status: () => Promise<ShareStatus>;
+  egress: (lines: number) => Promise<EgressEntry[]>;
+  consoleLog: (lines: number) => Promise<string>;
+  terminal: TerminalOpener;
+}
+
+export const imports = {
+  list: () => apiJSON<ImportedShare[]>('GET', '/v1/imports'),
+  add: (link: string) => apiJSON<ImportedShare>('POST', '/remote/import', { link }),
+  remove: (id: string) => apiJSON<void>('DELETE', `/v1/imports/${enc(id)}`),
+  source: (id: string): ShareSource => ({
+    status: () => apiJSON<ShareStatus>('GET', `/remote/${enc(id)}/share`),
+    egress: (lines) => apiJSON<EgressEntry[]>('GET', `/remote/${enc(id)}/egress?lines=${lines}`),
+    consoleLog: (lines) => apiText(`/remote/${enc(id)}/logs/console?lines=${lines}`),
+    terminal: (rows, cols) =>
+      openSocket(`/api/remote/${enc(id)}/terminal`, rows, cols, `bulkhead.token.${localStorage.getItem(tokenKey) ?? ''}`),
+  }),
+};
+
+/** The host part of a share listener's base URL, for display. */
+export function shareHost(base: string): string {
+  return base.replace(/^https?:\/\//, '');
+}

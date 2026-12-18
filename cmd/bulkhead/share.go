@@ -36,7 +36,7 @@ func shareCmd() *cobra.Command {
 			"overlay network and pass its address to `share create --url`. Open a link\n" +
 			"in a browser, or from a terminal with `bulkhead connect LINK`.",
 	}
-	cmd.AddCommand(shareCreateCmd(), shareLsCmd(), shareRevokeCmd())
+	cmd.AddCommand(shareCreateCmd(), shareLsCmd(), shareRevokeCmd(), shareImportCmd(), shareImportsCmd(), shareForgetCmd())
 	return cmd
 }
 
@@ -126,37 +126,148 @@ func shareRevokeCmd() *cobra.Command {
 
 // shareLink splits a share link into the listener's base URL and token.
 func shareLink(link string) (base *url.URL, token string, err error) {
-	u, err := url.Parse(strings.TrimSpace(link))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, "", errors.New("not a share link (expected https://host/s/#share=...)")
+	b, token, err := api.ParseShareLink(link)
+	if err != nil {
+		return nil, "", err
 	}
-	frag, _ := url.ParseQuery(u.Fragment)
-	if token = frag.Get("share"); token == "" {
-		return nil, "", errors.New("the link has no #share=... part; copy the whole link")
-	}
-	return &url.URL{Scheme: u.Scheme, Host: u.Host}, token, nil
+	base, err = url.Parse(b)
+	return base, token, err
 }
 
-func connectCmd(a *app) *cobra.Command {
-	var status bool
-	cmd := &cobra.Command{
-		Use:   "connect LINK",
-		Short: "Open a terminal in a sandbox someone shared with you",
-		Long: "Open a terminal in a shared sandbox, from its share link. Needs no daemon.\n" +
-			"The link carries the access: keep it private, as you would a password.",
-		Example: "  bulkhead connect 'https://mac.tailnet.ts.net/s/#share=...'\n" +
-			"  bulkhead connect --status 'https://mac.tailnet.ts.net/s/#share=...'",
+func shareImportCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "import LINK",
+		Short: "Save a sandbox someone shared with you (it shows in ls and the web UI)",
+		Long: "Save a share link someone gave you, after checking it with their share\n" +
+			"listener. It then shows in `bulkhead ls` and the web UI's sandbox list, and\n" +
+			"`bulkhead connect NAME` opens it. It lasts until the share expires; if the\n" +
+			"owner revokes it, it shows as revoked until then or until you forget it.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			base, token, err := shareLink(args[0])
 			if err != nil {
 				return err
 			}
-			if status {
-				return printShareStatus(cmd.Context(), base, token)
+			st, err := fetchShareStatus(cmd.Context(), base, token)
+			if err != nil {
+				return err
 			}
-			code, err := connectTerminal(cmd.Context(), base, token)
-			a.exitCode = code
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			saved, err := c.AddImport(cmd.Context(), api.ImportedShare{Base: base.String(), Token: token, Sandbox: st.Sandbox, Label: st.Label, ExpiresAt: st.ExpiresAt})
+			if err != nil {
+				return err
+			}
+			fmt.Printf("imported %s from %s as %s, until %s; open it with: bulkhead connect %s\n",
+				saved.Sandbox, base.Host, saved.ID, saved.ExpiresAt.Local().Format(time.DateTime), saved.ID)
+			return nil
+		},
+	}
+}
+
+func shareImportsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "imports",
+		Short: "List sandboxes shared with you",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			list, err := c.Imports(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if len(list) == 0 {
+				fmt.Println("nothing shared with you (bulkhead share import LINK)")
+				return nil
+			}
+			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "ID\tSANDBOX\tFROM\tLABEL\tEXPIRES\tSTATE")
+			for _, s := range list {
+				state := "shared"
+				if s.Revoked {
+					state = "revoked"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Sandbox, strings.TrimPrefix(strings.TrimPrefix(s.Base, "https://"), "http://"),
+					orDash(s.Label), s.ExpiresAt.Local().Format(time.DateTime), state)
+			}
+			return tw.Flush()
+		},
+	}
+}
+
+func shareForgetCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "forget ID...",
+		Short: "Remove sandboxes shared with you from this machine",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := newClient()
+			if err != nil {
+				return err
+			}
+			var errs []error
+			for _, id := range args {
+				if err := c.RemoveImport(cmd.Context(), id); err != nil {
+					errs = append(errs, err)
+				} else {
+					fmt.Printf("forgot %s\n", id)
+				}
+			}
+			return errors.Join(errs...)
+		},
+	}
+}
+
+// resolveShare turns a share link, or the ID of an imported share, into a
+// listener base and token.
+func resolveShare(ctx context.Context, arg string) (base *url.URL, token, importID string, err error) {
+	if strings.Contains(arg, "://") {
+		base, token, err = shareLink(arg)
+		return base, token, "", err
+	}
+	c, err := newClient()
+	if err != nil {
+		return nil, "", "", err
+	}
+	imp, err := c.Import(ctx, arg)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("%s is neither a share link nor an imported share (bulkhead share imports): %w", arg, err)
+	}
+	base, err = url.Parse(imp.Base)
+	return base, imp.Token, imp.ID, err
+}
+
+func connectCmd(a *app) *cobra.Command {
+	var status bool
+	cmd := &cobra.Command{
+		Use:   "connect LINK|ID",
+		Short: "Open a terminal in a sandbox someone shared with you",
+		Long: "Open a terminal in a shared sandbox, from its share link (needs no daemon)\n" +
+			"or the ID of one you imported (bulkhead share imports). The link carries\n" +
+			"the access: keep it private, as you would a password.",
+		Example: "  bulkhead connect 'https://mac.tailnet.ts.net/s/#share=...'\n" +
+			"  bulkhead connect --status 'https://mac.tailnet.ts.net/s/#share=...'",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			base, token, importID, err := resolveShare(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			if status {
+				err = printShareStatus(cmd.Context(), base, token)
+			} else {
+				a.exitCode, err = connectTerminal(cmd.Context(), base, token)
+			}
+			if importID != "" && errors.Is(err, errShareRefused) {
+				if c, cerr := newClient(); cerr == nil {
+					c.MarkImportRevoked(cmd.Context(), importID)
+				}
+			}
 			return err
 		},
 	}
@@ -164,28 +275,46 @@ func connectCmd(a *app) *cobra.Command {
 	return cmd
 }
 
-func printShareStatus(ctx context.Context, base *url.URL, token string) error {
+// shareStatus is what a share listener says about its sandbox.
+type shareStatus struct {
+	Sandbox   string    `json:"sandbox"`
+	State     string    `json:"state"`
+	Image     string    `json:"image"`
+	Label     string    `json:"label"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// errShareRefused means the owner's listener refused the token: revoked,
+// expired or wrong.
+var errShareRefused = errors.New("this share link is not valid (revoked, expired or mistyped)")
+
+func fetchShareStatus(ctx context.Context, base *url.URL, token string) (shareStatus, error) {
+	var st shareStatus
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String()+"/s/api/share", nil)
 	if err != nil {
-		return err
+		return st, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
-		return err
+		return st, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden {
+		return st, errShareRefused
+	}
 	if resp.StatusCode != http.StatusOK {
-		return shareError(resp)
+		return st, shareError(resp)
 	}
-	var st struct {
-		Sandbox   string    `json:"sandbox"`
-		State     string    `json:"state"`
-		Image     string    `json:"image"`
-		Label     string    `json:"label"`
-		ExpiresAt time.Time `json:"expiresAt"`
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&st); err != nil || st.Sandbox == "" {
+		return st, fmt.Errorf("%s did not answer like a Bulkhead share listener", base.Host)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+	return st, nil
+}
+
+func printShareStatus(ctx context.Context, base *url.URL, token string) error {
+	st, err := fetchShareStatus(ctx, base, token)
+	if err != nil {
 		return err
 	}
 	fmt.Printf("sandbox:  %s (%s)\nimage:    %s\nexpires:  %s\n", st.Sandbox, st.State, st.Image, st.ExpiresAt.Local().Format(time.DateTime))
@@ -223,6 +352,9 @@ func connectTerminal(ctx context.Context, base *url.URL, token string) (int, err
 	ws, resp, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{Subprotocols: []string{"bulkhead.v1", "bulkhead.share." + token}})
 	cancel()
 	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusForbidden {
+			return 1, errShareRefused
+		}
 		if resp != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 			return 1, shareError(resp)
 		}

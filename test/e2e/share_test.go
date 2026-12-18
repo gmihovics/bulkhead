@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -312,4 +313,59 @@ func TestImportedShares(t *testing.T) {
 	if r := cli(t, "", "share", "import", link); r.code == 0 || !strings.Contains(r.stderr, "not valid") {
 		t.Errorf("CLI import of a revoked link: %s", r)
 	}
+}
+
+// Someone in a shared terminal is told before access ends: with 70 s left,
+// the one-minute notice comes about 10 s in, and the session goes on.
+func TestShareExpiryNotice(t *testing.T) {
+	name := sandbox(t, "")
+	mustCLI(t, "start", name)
+	_, _, shareAddr := startWebWithShares(t)
+	r := cli(t, "", "share", "create", name, "--expires", "70s", "--url", "http://"+shareAddr)
+	link := strings.TrimSpace(r.stdout)
+	t.Cleanup(func() {
+		if m := shareIDRE.FindStringSubmatch(r.stderr); m != nil {
+			cli(t, "", "share", "revoke", m[1])
+		}
+	})
+
+	c := exec.Command(cliBin, "connect", link)
+	c.Env = append(os.Environ(), "BULKHEAD_HOME="+t.TempDir())
+	ptmx, err := pty.StartWithSize(c, &pty.Winsize{Rows: 24, Cols: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ptmx.Close()
+	defer c.Process.Kill()
+	var mu sync.Mutex
+	var out strings.Builder
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := ptmx.Read(buf)
+			mu.Lock()
+			out.Write(buf[:n])
+			mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	text := func() string { mu.Lock(); defer mu.Unlock(); return out.String() }
+	deadline := time.Now().Add(30 * time.Second)
+	for !strings.Contains(text(), "[bulkhead] access to this sandbox ends in 1 minute") {
+		if time.Now().After(deadline) {
+			t.Fatalf("no expiry notice:\n%s", text())
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	// Still connected after the notice.
+	io.WriteString(ptmx, "echo after=$((1+1))\r")
+	for !strings.Contains(text(), "after=2") {
+		if time.Now().After(deadline.Add(10 * time.Second)) {
+			t.Fatalf("session did not go on after the notice:\n%s", text())
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	io.WriteString(ptmx, "exit\r")
 }

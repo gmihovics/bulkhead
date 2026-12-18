@@ -454,7 +454,8 @@ A share lets someone else see one sandbox (its status, egress and console
 logs) and open a terminal in it, and nothing more: no other sandbox, no
 secrets, credentials, policy or daemon control. Shares expire (8 hours by
 default, at most 7 days) and can be revoked; revoking closes their open
-terminals within seconds. Only a hash of each token is stored.
+terminals within seconds. Someone in a shared terminal is told 10 minutes
+and 1 minute before access ends. Only a hash of each token is stored.
 
 ```sh
 bin/bulkhead-web --share-addr 127.0.0.1:7401 --share-host mac.tailnet.ts.net

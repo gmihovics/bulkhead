@@ -22,7 +22,11 @@ import (
 
 // execDaemon fakes the daemon's exec stream: a "shell" that echoes stdin
 // upper-cased, reports resizes, and exits 3 on "exit".
-func execDaemon(t *testing.T) string {
+func execDaemon(t *testing.T) string { return execDaemonExpiring(t, time.Now().Add(time.Hour)) }
+
+// execDaemonExpiring also answers share checks, with a share for "box"
+// that expires at expires.
+func execDaemonExpiring(t *testing.T, expires time.Time) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "bhw-")
 	if err != nil {
@@ -70,6 +74,10 @@ func execDaemon(t *testing.T) string {
 				fw.Write(proto.FrameStdout, []byte("resized "+itoa(rows)+"x"+itoa(cols)+"\n"))
 			}
 		}
+	})
+	mux.HandleFunc("POST /v1/shares/check", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(api.Share{ID: "s1", Sandbox: "box", ExpiresAt: expires})
 	})
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(l)
@@ -151,5 +159,75 @@ func TestTerminal(t *testing.T) {
 	var m terminalMessage
 	if typ != websocket.MessageText || json.Unmarshal([]byte(out), &m) != nil || m.Type != "exit" || m.Code != 3 {
 		t.Errorf("exit message: %v %q", typ, out)
+	}
+}
+
+// v2 clients of a share terminal are told before access ends, and the
+// session goes on; v1 clients are not sent anything they would not know.
+func TestShareTerminalNotices(t *testing.T) {
+	old := noticesBefore
+	noticesBefore = []time.Duration{time.Second}
+	t.Cleanup(func() { noticesBefore = old })
+	socket := execDaemonExpiring(t, time.Now().Add(1500*time.Millisecond))
+	srv := httptest.NewServer(nil)
+	defer srv.Close()
+	srv.Config.Handler = newShareHandler(socket, []string{srv.Listener.Addr().String()}, testAssets)
+
+	dial := func(protocols ...string) *websocket.Conn {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/s/api/terminal", &websocket.DialOptions{
+			Subprotocols: append(protocols, shareTokenPrefix+"any")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	v2, v1 := dial(terminalProtocolV2, terminalProtocol), dial(terminalProtocol)
+	defer v2.CloseNow()
+	defer v1.CloseNow()
+	if v2.Subprotocol() != terminalProtocolV2 || v1.Subprotocol() != terminalProtocol {
+		t.Fatalf("negotiated %q and %q", v2.Subprotocol(), v1.Subprotocol())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	readText := func(c *websocket.Conn, within time.Duration) (string, bool) {
+		rctx, rcancel := context.WithTimeout(ctx, within)
+		defer rcancel()
+		for {
+			typ, b, err := c.Read(rctx)
+			if err != nil {
+				return "", false
+			}
+			if typ == websocket.MessageText {
+				return string(b), true
+			}
+		}
+	}
+	msg, ok := readText(v2, 3*time.Second)
+	if !ok || !strings.Contains(msg, `"type":"notice"`) || !strings.Contains(msg, "access to this sandbox ends in") {
+		t.Fatalf("v2 notice: %q %v", msg, ok)
+	}
+	// The session is still open after a notice.
+	v2.Write(ctx, websocket.MessageBinary, []byte("still\n"))
+	if _, b, err := v2.Read(ctx); err != nil || string(b) != "STILL\n" {
+		t.Errorf("after the notice: %q %v", b, err)
+	}
+	if msg, ok := readText(v1, 300*time.Millisecond); ok {
+		t.Errorf("a v1 client got a text message it would treat as the end: %q", msg)
+	}
+}
+
+func TestUntilText(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		10*time.Minute - 200*time.Millisecond: "10 minutes",
+		time.Minute - 300*time.Millisecond:    "1 minute",
+		90 * time.Second:                      "2 minutes",
+		20 * time.Second:                      "20 seconds",
+	} {
+		if got := untilText(d); got != want {
+			t.Errorf("untilText(%s) = %q, want %q", d, got, want)
+		}
 	}
 }

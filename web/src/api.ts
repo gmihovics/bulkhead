@@ -38,7 +38,8 @@ export function openTerminal(name: string, rows: number, cols: number): WebSocke
 /** Opens a terminal WebSocket at path on this origin. */
 function openSocket(path: string, rows: number, cols: number, tokenProtocol: string): WebSocket {
   const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(`${scheme}://${window.location.host}${path}?rows=${rows}&cols=${cols}`, ['bulkhead.v1', tokenProtocol]);
+  // v2: notices (access ending soon) as well as exit and error.
+  const ws = new WebSocket(`${scheme}://${window.location.host}${path}?rows=${rows}&cols=${cols}`, ['bulkhead.v2', 'bulkhead.v1', tokenProtocol]);
   ws.binaryType = 'arraybuffer';
   return ws;
 }

@@ -3,13 +3,18 @@ import { Alert, Button, Group, Text } from '@mantine/core';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { openTerminal } from '../api';
+import type { TerminalOpener } from '../api';
 
 type Status = { kind: 'connecting' } | { kind: 'open' } | { kind: 'exited'; code: number } | { kind: 'failed'; message: string };
 
-/** A login shell in the sandbox, as the sandbox's default user. */
-export function SandboxTerminal({ name, onClose }: { name: string; onClose: () => void }) {
+/**
+ * A login shell in a sandbox, as its default user. open connects it; id
+ * names the session target, so a new id opens a new connection.
+ */
+export function SandboxTerminal({ id, open, onClose }: { id: string; open: TerminalOpener; onClose: () => void }) {
   const host = useRef<HTMLDivElement>(null);
+  const opener = useRef(open);
+  opener.current = open;
   const [status, setStatus] = useState<Status>({ kind: 'connecting' });
   const [session, setSession] = useState(0); // bump to reconnect
 
@@ -21,7 +26,7 @@ export function SandboxTerminal({ name, onClose }: { name: string; onClose: () =
     term.open(host.current);
     fit.fit();
     setStatus({ kind: 'connecting' });
-    const ws = openTerminal(name, term.rows, term.cols);
+    const ws = opener.current(term.rows, term.cols);
     const enc = new TextEncoder();
     let ended = false;
 
@@ -56,7 +61,7 @@ export function SandboxTerminal({ name, onClose }: { name: string; onClose: () =
       ws.close();
       term.dispose();
     };
-  }, [name, session]);
+  }, [id, session]);
 
   return (
     <>

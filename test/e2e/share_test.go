@@ -109,6 +109,14 @@ func TestShares(t *testing.T) {
 			t.Errorf("GET %s (host %q, origin %q) = %d, want %d: %s", tc.path, tc.host, tc.origin, code, tc.want, body)
 		}
 	}
+	// The share page itself (when the UI is built): the app, which then
+	// runs in share mode; and the bare host redirects to it.
+	if code, body := get("/s/", "", "", ""); code != 200 && code != 503 || code == 200 && !strings.Contains(body, "<div id=\"root\">") {
+		t.Errorf("GET /s/ = %d %.200s", code, body)
+	}
+	if code, _ := get("/", "", "", ""); code != 302 {
+		t.Errorf("GET / = %d, want a redirect to /s/", code)
+	}
 	if out := mustCLI(t, "connect", "--status", link); !strings.Contains(out, name+" (running)") {
 		t.Errorf("connect --status:\n%s", out)
 	}

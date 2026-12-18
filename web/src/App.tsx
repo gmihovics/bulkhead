@@ -9,12 +9,14 @@ import { SandboxDetail } from './pages/SandboxDetail';
 import { Secrets } from './pages/Secrets';
 import { Credentials } from './pages/Credentials';
 import { DaemonLog } from './pages/DaemonLog';
+import { Shares } from './pages/Shares';
 
 const nav: { label: string; route: Route }[] = [
   { label: 'Overview', route: { page: 'overview' } },
   { label: 'Sandboxes', route: { page: 'sandboxes' } },
   { label: 'Secrets', route: { page: 'secrets' } },
   { label: 'Credentials', route: { page: 'credentials' } },
+  { label: 'Shares', route: { page: 'shares' } },
   { label: 'Daemon log', route: { page: 'logs' } },
 ];
 
@@ -92,6 +94,8 @@ function Page({ route }: { route: Route }) {
       return <Secrets />;
     case 'credentials':
       return <Credentials />;
+    case 'shares':
+      return <Shares />;
     case 'logs':
       return <DaemonLog />;
   }

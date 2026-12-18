@@ -44,6 +44,9 @@ var Routes = []string{
 	"GET /v1/daemon/logs",
 	"POST /v1/daemon/restart",
 	"POST /v1/daemon/stop",
+	"GET /v1/shares",
+	"POST /v1/shares",
+	"DELETE /v1/shares/{id}",
 	"GET /v1/images",
 	"GET /v1/sandboxes",
 	"POST /v1/sandboxes",
@@ -75,13 +78,21 @@ const contentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 
 	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 // Handler serves the UI on a loopback port and relays allowed API calls to
-// the daemon socket. token authorizes API calls.
-func Handler(daemonSocket, token string, port int) http.Handler {
-	assets, _ := fs.Sub(dist, "dist")
-	return newHandler(daemonSocket, token, port, assets)
+// the daemon socket. token authorizes API calls. shareURLs are where this
+// bulkhead-web's share listener is reached, if it has one, for the UI to
+// build share links with.
+func Handler(daemonSocket, token string, port int, shareURLs []string) http.Handler {
+	return newHandler(daemonSocket, token, port, distAssets(), shareURLs...)
 }
 
-func newHandler(daemonSocket, token string, port int, assets fs.FS) http.Handler {
+// WebConfig tells the local UI about this bulkhead-web.
+type WebConfig struct {
+	// ShareURLs are where the share listener is reached; empty when
+	// bulkhead-web was started without --share-addr.
+	ShareURLs []string `json:"shareURLs"`
+}
+
+func newHandler(daemonSocket, token string, port int, assets fs.FS, shareURLs ...string) http.Handler {
 	p := strconv.Itoa(port)
 	hosts := map[string]bool{"127.0.0.1:" + p: true, "localhost:" + p: true, "[::1]:" + p: true}
 
@@ -114,6 +125,10 @@ func newHandler(daemonSocket, token string, port int, assets fs.FS) http.Handler
 		api.Handle(method+" /api"+pattern, relay)
 	}
 	api.Handle("GET /api/v1/sandboxes/{name}/terminal", terminal(daemonSocket))
+	api.HandleFunc("GET /api/web/config", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(WebConfig{ShareURLs: append([]string{}, shareURLs...)})
+	})
 	api.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		jsonError(w, http.StatusNotFound, "not available in the web UI")
 	})

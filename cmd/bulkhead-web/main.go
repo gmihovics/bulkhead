@@ -70,8 +70,25 @@ func run() error {
 		return err
 	}
 	port := l.Addr().(*net.TCPAddr).Port
+
+	// The share listener, if any, is opened first: the UI builds share links
+	// from where it is reached (tunnels present HTTPS; the listener itself
+	// is plain HTTP).
+	var sl net.Listener
+	var shareURLs, hosts []string
+	if *shareAddr != "" {
+		if sl, err = net.Listen("tcp", *shareAddr); err != nil {
+			return fmt.Errorf("--share-addr: %w", err)
+		}
+		sp := sl.Addr().(*net.TCPAddr).Port
+		hosts = append([]string{sl.Addr().String(), fmt.Sprintf("localhost:%d", sp)}, shareHosts...)
+		for _, h := range shareHosts {
+			shareURLs = append(shareURLs, "https://"+h)
+		}
+		shareURLs = append(shareURLs, "http://"+sl.Addr().String())
+	}
 	srv := &http.Server{
-		Handler:           web.Handler(socket, token, port),
+		Handler:           web.Handler(socket, token, port, shareURLs),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -94,13 +111,7 @@ func run() error {
 		defer cancel()
 		srv.Shutdown(sctx)
 	}()
-	if *shareAddr != "" {
-		sl, err := net.Listen("tcp", *shareAddr)
-		if err != nil {
-			return fmt.Errorf("--share-addr: %w", err)
-		}
-		sp := sl.Addr().(*net.TCPAddr).Port
-		hosts := append([]string{sl.Addr().String(), fmt.Sprintf("localhost:%d", sp)}, shareHosts...)
+	if sl != nil {
 		ssrv := &http.Server{Handler: web.ShareHandler(socket, hosts), ReadHeaderTimeout: 10 * time.Second}
 		fmt.Fprintf(os.Stderr, "bulkhead-web: serving shares on %s for %s\n", sl.Addr(), strings.Join(hosts, ", "))
 		if ip := sl.Addr().(*net.TCPAddr).IP; !ip.IsLoopback() {

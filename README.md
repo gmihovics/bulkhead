@@ -430,7 +430,7 @@ even with no daemon running. `bulkhead stop` is what stops a sandbox.
 daemon: status, sandboxes (create, start, stop, remove), egress policy with
 the live allow/deny log, credentials (add, edit, delete) and grants, secrets
 (add, replace, delete, lock, unlock), logs, a terminal into a running
-sandbox, and restarting or stopping the daemon. It talks only to the daemon's socket, so it cannot start a stopped
+sandbox, shares, and restarting or stopping the daemon. It talks only to the daemon's socket, so it cannot start a stopped
 daemon.
 
 ```sh
@@ -463,9 +463,11 @@ bulkhead share ls
 bulkhead share revoke ID
 ```
 
-`share create` prints a link, once. Open it in a browser, or from a terminal
-on any machine with `bulkhead connect LINK` (`--status` for a summary); that
-needs no daemon of its own. The share listener is meant to be reached
+`share create` prints a link, once. Open it in a browser (a page with the
+sandbox's status, egress and console logs, and a terminal), or from a
+terminal on any machine with `bulkhead connect LINK` (`--status` for a
+summary); that needs no daemon of its own. The web UI creates, lists and
+revokes shares too: the Sharing section of a sandbox, and the Shares page. The share listener is meant to be reached
 through a tunnel or overlay network (Tailscale, Headscale, Cloudflare
 Tunnel, NetBird) that forwards to it; `--share-host` names the host it is
 reached by.

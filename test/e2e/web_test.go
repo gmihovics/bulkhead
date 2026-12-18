@@ -85,7 +85,7 @@ func TestWebUI(t *testing.T) {
 		{"GET", "/api/v1/sandboxes", "wrong", "", 401},
 		{"GET", "/api/v1/sandboxes", token, "attacker.example:" + u.Port(), 421},
 		{"POST", "/api/v1/sandboxes/x/exec", token, "", 404},
-		{"POST", "/api/v1/secrets/methods", token, "", 404},
+		{"POST", "/api/v1/shares/check", token, "", 404}, // only the share listener checks tokens
 		{"DELETE", "/api/v1/sandboxes/..%2Fimages", token, "", 400},
 		{"GET", "/api/v1/sandboxes", token, "", 200},
 		{"GET", "/api/v1/images", token, "", 200},

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -340,8 +341,28 @@ func keySources(m api.UnlockMethod) ([]secrets.KeySource, error) {
 	return out, nil
 }
 
+// newKeySources is keySources for methods being set (init, add), checked
+// here so every client gets the same rules: a key file path must be
+// absolute and is created if missing, and a passphrase must be long enough.
+func newKeySources(m api.UnlockMethod) ([]secrets.KeySource, error) {
+	if m.KeyFile != "" {
+		if !filepath.IsAbs(m.KeyFile) {
+			return nil, fmt.Errorf("%w: the key file path must be absolute", ErrInvalid)
+		}
+		if _, err := os.Stat(m.KeyFile); errors.Is(err, os.ErrNotExist) {
+			if err := secrets.CreateKeyFile(m.KeyFile); err != nil {
+				return nil, fmt.Errorf("%w: create key file: %v", ErrInvalid, err)
+			}
+		}
+	}
+	if m.Passphrase != "" && len(m.Passphrase) < secrets.MinPassphraseLength {
+		return nil, fmt.Errorf("%w: a passphrase needs at least %d characters", ErrInvalid, secrets.MinPassphraseLength)
+	}
+	return keySources(m)
+}
+
 func (d *Daemon) InitSecrets(m api.UnlockMethod) error {
-	srcs, err := keySources(m)
+	srcs, err := newKeySources(m)
 	if err != nil {
 		return err
 	}
@@ -384,7 +405,7 @@ func (d *Daemon) ChangeUnlockMethods(m api.MethodChange) error {
 	var adds []secrets.KeySource
 	if m.Add != (api.UnlockMethod{}) {
 		var err error
-		if adds, err = keySources(m.Add); err != nil {
+		if adds, err = newKeySources(m.Add); err != nil {
 			return err
 		}
 	}

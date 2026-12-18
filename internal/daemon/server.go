@@ -156,6 +156,28 @@ func (d *Daemon) Handler() http.Handler {
 		w.(http.Flusher).Flush()
 		d.Shutdown()
 	})
+	mux.HandleFunc("GET /v1/shares", func(w http.ResponseWriter, r *http.Request) {
+		list, err := d.Shares()
+		reply(w, list, err)
+	})
+	mux.HandleFunc("POST /v1/shares", func(w http.ResponseWriter, r *http.Request) {
+		var req api.ShareRequest
+		if decode(w, r, &req) {
+			res, err := d.CreateShare(req)
+			reply(w, res, err)
+		}
+	})
+	mux.HandleFunc("DELETE /v1/shares/{id}", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, nil, d.RevokeShare(r.PathValue("id")))
+	})
+	// For bulkhead-web's share listener: which share a token opens.
+	mux.HandleFunc("POST /v1/shares/check", func(w http.ResponseWriter, r *http.Request) {
+		var c api.ShareCheck
+		if decode(w, r, &c) {
+			res, err := d.CheckShare(c.Token)
+			reply(w, res, err)
+		}
+	})
 	// Stops the daemon; running sandboxes are not affected.
 	mux.HandleFunc("POST /v1/daemon/stop", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, nil)

@@ -333,6 +333,12 @@ func (d *Daemon) Remove(ctx context.Context, name string, force bool) error {
 		}
 	}
 	d.log.Info("removing sandbox", "name", name)
+	d.mu.Lock()
+	err := d.revokeSharesOf(name)
+	d.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	return d.store.DeleteSandbox(name)
 }
 

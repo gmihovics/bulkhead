@@ -97,6 +97,26 @@ func (c *Client) RestartDaemon(ctx context.Context) (int, error) {
 	return out.PID, err
 }
 
+func (c *Client) CreateShare(ctx context.Context, req api.ShareRequest) (api.ShareCreated, error) {
+	var out api.ShareCreated
+	return out, c.do(ctx, http.MethodPost, "/v1/shares", req, &out)
+}
+
+func (c *Client) Shares(ctx context.Context) ([]api.Share, error) {
+	var out []api.Share
+	return out, c.do(ctx, http.MethodGet, "/v1/shares", nil, &out)
+}
+
+func (c *Client) RevokeShare(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/shares/"+url.PathEscape(id), nil, nil)
+}
+
+// CheckShare returns the share a token opens.
+func (c *Client) CheckShare(ctx context.Context, token string) (api.Share, error) {
+	var out api.Share
+	return out, c.do(ctx, http.MethodPost, "/v1/shares/check", api.ShareCheck{Token: token}, &out)
+}
+
 // StopDaemon asks the daemon to exit; running sandboxes keep running.
 func (c *Client) StopDaemon(ctx context.Context) error {
 	return c.do(ctx, http.MethodPost, "/v1/daemon/stop", nil, nil)

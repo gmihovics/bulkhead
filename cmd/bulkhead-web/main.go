@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -32,6 +33,9 @@ func main() {
 func run() error {
 	addr := flag.String("addr", "127.0.0.1:7400", "loopback address to listen on (port 0 picks a free one)")
 	open := flag.Bool("open", false, "open the UI in the default browser")
+	shareAddr := flag.String("share-addr", "", "also serve shares (bulkhead share) on this address, e.g. 127.0.0.1:7401 for a tunnel to forward to")
+	var shareHosts hostList
+	flag.Var(&shareHosts, "share-host", "a host name shares are reached by, e.g. mac.tailnet.ts.net (repeatable; the listen address is always allowed)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "Usage: bulkhead-web [--addr 127.0.0.1:7400] [--open]\n\n"+
 			"Serves the Bulkhead web UI on this machine only. It prints an address with a\n"+
@@ -90,9 +94,40 @@ func run() error {
 		defer cancel()
 		srv.Shutdown(sctx)
 	}()
+	if *shareAddr != "" {
+		sl, err := net.Listen("tcp", *shareAddr)
+		if err != nil {
+			return fmt.Errorf("--share-addr: %w", err)
+		}
+		sp := sl.Addr().(*net.TCPAddr).Port
+		hosts := append([]string{sl.Addr().String(), fmt.Sprintf("localhost:%d", sp)}, shareHosts...)
+		ssrv := &http.Server{Handler: web.ShareHandler(socket, hosts), ReadHeaderTimeout: 10 * time.Second}
+		fmt.Fprintf(os.Stderr, "bulkhead-web: serving shares on %s for %s\n", sl.Addr(), strings.Join(hosts, ", "))
+		if ip := sl.Addr().(*net.TCPAddr).IP; !ip.IsLoopback() {
+			fmt.Fprintln(os.Stderr, "bulkhead-web: note: the share listener is reachable from the network; share tokens still guard it")
+		}
+		go func() { <-ctx.Done(); ssrv.Close() }()
+		go func() {
+			if err := ssrv.Serve(sl); !errors.Is(err, http.ErrServerClosed) {
+				fmt.Fprintln(os.Stderr, "bulkhead-web: share listener:", err)
+			}
+		}()
+	}
 	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	return nil
+}
+
+// hostList collects repeated --share-host flags.
+type hostList []string
+
+func (h *hostList) String() string { return strings.Join(*h, ",") }
+func (h *hostList) Set(v string) error {
+	if v == "" || strings.ContainsAny(v, "/ ") {
+		return fmt.Errorf("%q: give a host name, optionally with a port, without scheme or path", v)
+	}
+	*h = append(*h, v)
 	return nil
 }
 
